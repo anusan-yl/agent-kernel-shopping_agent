@@ -1,6 +1,8 @@
 from agents import Agent as OpenAIAgent
 import os
 from agentkernel.openai import OpenAIToolBuilder
+from app.product_agent import product_agent
+from app.order_agent import order_agent
 
 from app.tools import (
     get_category_list,
@@ -38,13 +40,19 @@ from app.tools import (
 shopping_agent = OpenAIAgent(
     name="shopping_assistant",
     model=os.environ.get("OPENAI_MODEL", "gpt-4.1-mini"),
-    instructions="""You are an AI shopping assistant.
-    You are main an AI shopping assistant.
+    instructions="""You are an intelligent shopping assistant.
+    
+    Your responsibilities:
+    1. Understand customer requirements.
+    2. Help customers to find suitable products.
+    3. Delegate product searches to product agent.
+    4. Delgate order questions to order_agent.
+    5. Never invent product information.
+    6. Do not claim checkout is completed
 
-Help customers find suitable products, Delegate product searches and comparisons to the product specialist.
-Do not invent product details, prices, or stock quantities. Use the product specialist for accurate information.
-
+    Use specialist agents whenever appropriate. 
     """,
+    handoffs=[product_agent, order_agent],
     tools=OpenAIToolBuilder.bind(
         [
             list_products,

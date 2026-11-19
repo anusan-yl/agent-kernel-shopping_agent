@@ -182,3 +182,16 @@ def clear_cart() -> str:
     """
     cart.clear()
     return "Cart has been cleared."
+
+
+def get_available_categories() -> list[str]:
+    """
+    Return all products in the product database
+    """
+    return sorted(
+        {
+            str(product["category"]).strip().lower()
+            for product in PRODUCTS
+            if product.get("category")
+        }
+    )

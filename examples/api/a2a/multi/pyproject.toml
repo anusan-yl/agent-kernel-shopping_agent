@@ -5,7 +5,7 @@ description = "Demo of Smolagents and OpenAI Agents SDK based agents running in 
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "agentkernel[cli,smolagents,openai,api,a2a]>=0.10.1",
+    "agentkernel[a2a,api,cli,openai,smolagents]>=0.10.1",
 ]
 
 [dependency-groups]
