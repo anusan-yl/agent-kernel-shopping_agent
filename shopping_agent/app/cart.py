@@ -10,13 +10,15 @@ class ShoppingCart:
             raise ValueError("Quantity must be greater than zero.")
         self.items[product_id] = self.items.get(product_id, 0) + quantity
 
-    def remove(self, product_id: int, quantity: int):
+    def remove(self, product_id: int, quantity: int = 1):
         if product_id not in self.items:
             raise ValueError("Product not in cart.")
-        del self.items[product_id]
+        if product_id not in self.items:
+            raise ValueError("Product not in card")
+        if quantity >= self.items[product_id]:
+            del self.items[product_id]
+        else:
+            self.items[product_id] -= quantity
 
     def clear(self):
         self.items.clear()
-
-
-cart = ShoppingCart()

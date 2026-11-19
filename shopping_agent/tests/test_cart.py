@@ -11,7 +11,7 @@ def remove_product():
     cart = ShoppingCart()
     cart.add(1, 2)
     cart.remove(1, 1)
-    assert 1 not in cart.items
+    assert cart.items[1] == 1
 
 
 def test_clear_cart():

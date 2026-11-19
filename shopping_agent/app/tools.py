@@ -155,16 +155,19 @@ def view_cart() -> str:
                     "total": item_total,
                 }
             )
-            return {"items": items, "total": total}
+    return {"items": items, "total": total}
 
 
-def remove_from_cart(product_id: int) -> str:
+def remove_from_cart(product_id: int, quantity: int = 1) -> str:
     """
     Remove a product from the shopping cart.
 
     Args:
         product_id (int): The ID of the product to remove.
     """
+    if quantity < 0:
+        return "Quantity must be greater than zero"
+
     if product_id not in cart.items:
         return f"Product with ID {product_id} not found in cart."
 
@@ -172,7 +175,7 @@ def remove_from_cart(product_id: int) -> str:
     if not product:
         return f"Product with ID {product_id} not found."
 
-    cart.remove(product_id, 1)
+    cart.remove(product_id, quantity)
     return f"Removed '{product['name']}' from cart."
 
 

@@ -1,10 +1,11 @@
 from dataclasses import dataclass, field
+from app.cart import ShoppingCart
 
 
 @dataclass
 class CustomerSession:
     session_id: str
-    cart: dict[int, int] = field(default_factory=dict)
+    cart: dict[int, int] = field(default_factory=ShoppingCart)
     selected_product_id: int | None = None
 
 
@@ -24,12 +25,21 @@ class SessionStore:
             raise ValueError("Quantity must be greater than zero.")
         session = self.get_session(session_id)
         print("Session ID:", session_id)
-        session.cart[product_id] = session.cart.get(product_id, 0) + quantity
-        return session.cart.copy()
+        session.cart.add(product_id, quantity)
+        return session.cart.items.copy()
+
+    def remove_from_cart(self, product_id: int, session_id: str, quantity: int):
+        session = self.get_session(session_id)
+        session.cart.remove(product_id, quantity)
+        session.cart.items.copy()
 
     def view_cart(self, session_id: str):
         session = self.get_session(session_id)
-        return session.cart.copy()
+        return session.cart.items.copy()
+
+    def clear_cart(self, session_id: str):
+        session = self.get_session(session_id)
+        session.cart.clear()
 
 
 store = SessionStore()
