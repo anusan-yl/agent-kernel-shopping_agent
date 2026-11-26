@@ -1,0 +1,44 @@
+
+{
+  "version": 1,
+  "pre_flight": {
+    "version": 1,
+    "guardrails": [
+      {
+        "name": "Contains PII",
+        "config": {
+          "entities": ["CREDIT_CARD", "CVV"],
+          "block": true
+        }
+      },
+      {
+        "name": "Moderation",
+        "config": {
+          "categories": [
+            "hate",
+            "harassment",
+            "violence",
+            "self-harm"
+          ]
+        }
+      }
+    ]
+  },
+  "input": {
+    "version": 1,
+    "guardrails": [
+      {
+        "name": "Jailbreak",
+        "config": {
+          "confidence_threshold": 0.7,
+          "model": "gpt-4o-mini",
+          "include_reasoning": false
+        }
+      }
+    ]
+  },
+  "output": {
+    "version": 1,
+    "guardrails": []
+  }
+}

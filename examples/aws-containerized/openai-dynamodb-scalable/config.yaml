@@ -1,34 +1,67 @@
+guardrail:
+  input:
+    enabled: true
+    type: openai
+    model: gpt-4o-mini
+    config_path: guardrails_input.json
+
+  output:
+    enabled: true
+    type: openai
+    model: gpt-4o-mini
+    config_path: guardrails_output.json
+
+trace:
+  enabled: true
+  type: langfuse
+
 logging:
   ak:
     level: DEBUG
 
+api:
+  host: 127.0.0.1
+  port: 8000
+
+a2a:
+  enabled: true
+  url: http://127.0.0.1:8000/a2a
+  agents:
+    - product_agent
+  task_store_type: in_memory
+
 session:
   type: dynamodb
   dynamodb:
-    table_name: "ak-oai-scl-ecs-dev-scalable-session_store"
+    table_name: shopping-agent-dev-sessions
+    ttl: 3600
 
 execution:
-  mode: rest_sync
+  mode: rest_async
+  message_type: complete
+
   queues:
-    # The transport every component of this deployment runs on. Mandatory: the queue URLs
-    # below are injected per component, so only this declaration tells each process which
-    # transport it is on.
     type: sqs
+
     input:
-      url: ""      # injected by Terraform via AK_EXECUTION__QUEUES__INPUT__URL
-      max_receive_count: 4
+      url: ""
+      max_receive_count: 5
+      no_of_consumers: 1
+
     output:
-      url: ""      # injected by Terraform via AK_EXECUTION__QUEUES__OUTPUT__URL
-      max_receive_count: 4
+      url: ""
+      max_receive_count: 5
+      no_of_consumers: 1
+
   response_store:
     type: dynamodb
     retry_count: 10
     delay: 3
+
     dynamodb:
-      table_name: ""   # injected by Terraform via AK_EXECUTION__RESPONSE_STORE__DYNAMODB__TABLE_NAME
-      ttl: 300
+      table_name: shopping-agent-dev-response-store-ak-responses
+      ttl: 3600
 
 secret:
   provider:
-    type: aws_ssm
-  # prefix is injected by Terraform as AK_SECRET__PREFIX
+    type: env

@@ -11,15 +11,20 @@ from app.tools import (
 
 product_agent = OpenAIAgent(
     name="product_agent",
-    handoff_description="Search_products,compare_products,get_product_details and reccomend products within the budget",
+    handoff_description="Finds products, compares prices and "
+    "recommends products based on customer needs.",
     instructions="""
-You are a product specialist agent. Search the actual product catelog.
-recommend products based on customer needs.
-never invent customer_id or products """,
-    tools=[
-        OpenAIToolBuilder.bind([list_products]),
-        OpenAIToolBuilder.bind([search_products]),
-        OpenAIToolBuilder.bind([get_product_details]),
-        OpenAIToolBuilder.bind([recommend_by_budget]),
-    ],
+You are a product specialist agent.
+
+1. Search the actual product catalog using tools.
+2. Find products based on customer requirements.
+3. Recommend products within the customer's budget.
+4. Provide accurate product IDs, prices and stock.
+5. Never invent product information.
+6. Use short, relevant search keywords.
+7. If a search fails, try simpler keywords.
+8. All prices are in Sri Lankan rupees. """,
+    tools=OpenAIToolBuilder.bind(
+        [list_products, search_products, get_product_details, recommend_by_budget]
+    ),
 )

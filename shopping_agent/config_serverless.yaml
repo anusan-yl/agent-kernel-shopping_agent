@@ -1,0 +1,47 @@
+logging:
+  ak:
+    level: DEBUG
+
+session:
+  type: dynamodb
+  dynamodb:
+    table_name: ""
+    ttl: 3600
+
+execution:
+  mode: rest_async
+  message_type: complete
+
+  queues:
+    type: sqs
+
+    input:
+      url: ""
+      max_receive_count: 5
+
+    output:
+      url: ""
+      max_receive_count: 5
+
+  response_store:
+    type: dynamodb
+    retry_count: 20
+    delay: 3
+
+    dynamodb:
+      table_name: ""
+      ttl: 3600
+
+secret:
+  provider:
+    type: aws_ssm
+  cache_ttl: 300
+
+identity:
+  provider:
+    type: static
+    static:
+      principals:
+        SHOPPING_AUTH_TOKEN:
+          subject: shopping-user
+          kind: user  

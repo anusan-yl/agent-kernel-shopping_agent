@@ -1,5 +1,7 @@
 from app.data import PRODUCTS
-from app.cart import cart
+
+from agentkernel.core import ToolContext
+from app.cart import ShoppingCart
 
 
 def list_products() -> list:
@@ -12,32 +14,21 @@ def list_products() -> list:
     if not PRODUCTS:
         return ["No products available."]
 
-    result = []
+    return [product.copy() for product in PRODUCTS]
+
+
+def search_products(query: str) -> list[dict]:
+    query_words = query.casefold().split()
+
+    results = []
+
     for product in PRODUCTS:
-        result.append(
-            f"Name: {product['name']},"
-            f" Price: {product['price']},"
-            f" Stock: {product['stock']}"
-        )
+        searchable_text = (product["name"] + " " + product["category"]).casefold()
 
-    return "\n".join(result)
+        if all(word in searchable_text for word in query_words):
+            results.append(product.copy())
 
-
-def search_products(category: str) -> str:
-    """
-    Search for products based on a query.
-
-    Args:
-        category (str): The category to search for.
-    """
-    result = []
-    for product in PRODUCTS:
-        if category.lower() in product["category"].lower():
-            result.append(f"Name: {product['name']}- Price: {product['price']}")
-
-    if not result:
-        return f"No products found in category '{category}'."
-    return "\n".join(result)
+    return results
 
 
 def get_product_details(product_name: str) -> str:
@@ -49,8 +40,13 @@ def get_product_details(product_name: str) -> str:
     """
     for product in PRODUCTS:
         if product_name.lower() == product["name"].lower():
-            return f"Name: {product['name']}, Price: {product['price']}, Stock: {product['stock']}, Category: {product['category']}"
-
+            return (
+                f"ID: {product['id']}, "
+                f"Name: {product['name']}, "
+                f"Price: {product['price']}, "
+                f"Stock: {product['stock']}, "
+                f"Category: {product['category']}"
+            )
     return f"Product '{product_name}' not found."
 
 
@@ -65,16 +61,16 @@ def recommend_by_budget(category: str, budget: float) -> str:
     result = []
     for product in PRODUCTS:
         if (
-            product["category"].lower() == category.lower()
+            product["category"].casefold() == category.casefold()
             and product["price"] <= budget
         ):
-            result.append(f"Name: {product['name']}, Price: {product['price']}")
+            result.append(product.copy())
 
     if not result:
         return (
             f"No products found in category '{category}' within the budget of {budget}."
         )
-    return "\n".join(result)
+    return result
 
 
 def get_category_list() -> str:
@@ -114,8 +110,21 @@ def add_to_cart(product_id: int, quantity: int = 1) -> str:
 
     Returns:
         str: A message indicating the result of the operation.
+
+
     """
+    print("DEBUG: add_to_cart called")
+    print("DEBUG: product_id =", product_id)
+    print("DEBUG: quantity =", quantity)
+
+    cart = get_current_cart()
+
+    print("DEBUG: cart =", cart)
+    print("DEBUG: cart.items =", cart.items)
+
     product = find_product_by_id(product_id)
+    print("DEBUG: product =", product)
+
     if not product:
         return f"Product with ID {product_id} not found."
 
@@ -132,13 +141,15 @@ def add_to_cart(product_id: int, quantity: int = 1) -> str:
     return f"Added {quantity} of '{product['name']}' to cart."
 
 
-def view_cart() -> str:
+def view_cart() -> dict:
     """
     View the contents of the shopping cart.
 
     Returns:
         str: A string representation of the cart contents.
     """
+    cart = get_current_cart()
+
     items = []
     total = 0
     for product_id, quantity in cart.items.items():
@@ -148,7 +159,7 @@ def view_cart() -> str:
             total += item_total
             items.append(
                 {
-                    "product_id:": product_id,
+                    "product_id": product_id,
                     "name": product["name"],
                     "quantity": quantity,
                     "price": product["price"],
@@ -164,8 +175,11 @@ def remove_from_cart(product_id: int, quantity: int = 1) -> str:
 
     Args:
         product_id (int): The ID of the product to remove.
+
     """
-    if quantity < 0:
+    cart = get_current_cart()
+
+    if quantity <= 0:
         return "Quantity must be greater than zero"
 
     if product_id not in cart.items:
@@ -182,7 +196,9 @@ def remove_from_cart(product_id: int, quantity: int = 1) -> str:
 def clear_cart() -> str:
     """
     Clear all items from the shopping cart.
+
     """
+    cart = get_current_cart()
     cart.clear()
     return "Cart has been cleared."
 
@@ -198,3 +214,21 @@ def get_available_categories() -> list[str]:
             if product.get("category")
         }
     )
+
+
+def get_current_cart() -> ShoppingCart:
+    context = ToolContext.get()
+    session = context.session
+
+    print("Session ID:", session.id)
+
+    cart = session.get("shopping_cart")
+    print("Stored cart:", cart)
+
+    if cart is None:
+        cart = ShoppingCart()
+        session.set("shopping_cart", cart)
+        print("DEBUG: Created new cart")
+    print("DEBUG: Stored cart after:", session.get("shopping_cart"))
+
+    return cart

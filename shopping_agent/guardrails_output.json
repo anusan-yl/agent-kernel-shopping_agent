@@ -1,0 +1,34 @@
+
+{
+  "version": 1,
+  "pre_flight": {
+    "version": 1,
+    "guardrails": []
+  },
+  "input": {
+    "version": 1,
+    "guardrails": []
+  },
+  "output": {
+    "version": 1,
+    "guardrails": [
+      {
+        "name": "Contains PII",
+        "config": {
+          "entities": ["CREDIT_CARD", "CVV"],
+          "block": true
+        }
+      },
+      {
+        "name": "Moderation",
+        "config": {
+          "categories": [
+            "hate",
+            "harassment",
+            "violence"
+          ]
+        }
+      }
+    ]
+  }
+}

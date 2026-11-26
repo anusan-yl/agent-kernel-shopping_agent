@@ -1,0 +1,70 @@
+guardrail:
+  input:
+    enabled: true
+    type: openai
+    model: gpt-4o-mini
+    config_path: guardrails_input.json
+
+  output:
+    enabled: true
+    type: openai
+    model: gpt-4o-mini
+    config_path: guardrails_output.json
+
+trace:
+  enabled: true
+  type: langfuse
+
+logging:
+  ak:
+    level: DEBUG
+
+api:
+  host: 127.0.0.1
+  port: 8000
+
+a2a:
+  enabled: true
+  url: http://127.0.0.1:8000/a2a
+  agents:
+    - product_agent
+  task_store_type: in_memory
+
+session:
+  type: dynamodb
+
+  dynamodb:
+    table_name: shopping-agent-dev-sessions
+    ttl: 3600
+
+execution:
+  mode: rest_async
+  message_type: complete
+
+  queues:
+    type: sqs
+
+    input:
+      url: ""
+      max_receive_count: 5
+      no_of_consumers: 1
+
+    output:
+      url: ""
+      max_receive_count: 5
+      no_of_consumers: 1
+
+  response_store:
+    type: dynamodb
+    retry_count: 20
+    delay: 3
+
+    dynamodb:
+      table_name: ""
+      ttl: 3600
+
+secret:
+  prefix: shopping-agent-dev
+  provider:
+    type: aws_ssm
+  cache_ttl: 300

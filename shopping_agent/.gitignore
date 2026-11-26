@@ -1,0 +1,10 @@
+# Terraform local state, downloaded providers, plans, and variable files
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+
+# Local build and test output
+dist/
+.pytest_cache/
