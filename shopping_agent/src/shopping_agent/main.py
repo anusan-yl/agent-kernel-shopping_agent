@@ -7,10 +7,10 @@ from agentkernel.cli import CLI
 from agentkernel.core import Runtime
 from agentkernel.openai import OpenAIModule
 
-from app.agents import shopping_agent
-from app.product_agent import product_agent
-from app.order_agent import order_agent
-from app.hooks import ShoppingPreHook, ShoppingPostHook
+from .app.agents import shopping_agent
+from .app.product_agent import product_agent
+from .app.order_agent import order_agent
+from .app.hooks import ShoppingPreHook, ShoppingPostHook
 
 
 def register_agents():

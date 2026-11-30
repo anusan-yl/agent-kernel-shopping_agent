@@ -1,6 +1,6 @@
 from agents import Agent
 from agentkernel.openai import OpenAIToolBuilder
-from app.order_tools import prepare_checkout, confirm_checkout
+from .order_tools import prepare_checkout, confirm_checkout
 
 order_agent = Agent(
     name="order_agent",

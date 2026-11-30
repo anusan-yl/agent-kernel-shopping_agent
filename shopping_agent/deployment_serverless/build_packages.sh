@@ -15,6 +15,10 @@ uv build --wheel \
     --out-dir "$DIST/wheels" \
     ../ak-py
 
+uv build --wheel \
+    --out-dir "$DIST/wheels" \
+    .
+
 WHEEL="$(find "$DIST/wheels" \
     -name 'agentkernel-0.10.1-*.whl' \
     -print -quit)"
@@ -25,6 +29,15 @@ if [[ -z "$WHEEL" ]]; then
 fi
 
 echo "Using Agent Kernel wheel: $WHEEL"
+
+SHOPPING_WHEEL="$(find "$DIST/wheels" \
+    -name 'shopping_agent-*.whl' \
+    -print -quit)"
+
+if [[ -z "$SHOPPING_WHEEL" ]]; then
+    echo "Shopping agent wheel not found"
+    exit 1
+fi
 
 # Request and response handlers
 
@@ -76,9 +89,12 @@ uv pip install \
     --target "$TARGET" \
     "${WHEEL}[aws,openai]"
 
-cp lambda_agent_runner.py "$TARGET/"
+uv pip install \
+    --target "$TARGET" \
+    --no-deps \
+    "$SHOPPING_WHEEL"
 
-cp -r app "$TARGET/"
+cp lambda_agent_runner.py "$TARGET/"
 
 cp config_serverless.yaml "$TARGET/config.yaml"
 

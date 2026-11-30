@@ -1,4 +1,4 @@
-from app.cart import ShoppingCart
+from shopping_agent.app.cart import ShoppingCart
 
 
 def test_add_product():

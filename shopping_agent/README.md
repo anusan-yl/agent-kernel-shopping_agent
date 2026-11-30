@@ -21,15 +21,18 @@ claim an operation succeeded unless the relevant tool reports success.
 
 ## How it is structured
 
-- `app/agents.py` configures the main assistant, its tools, instructions, and specialist handoffs.
-- `app/product_agent.py` and `app/order_agent.py` define the product and order specialists.
-- `app/data.py` contains the sample product catalog. `app/tools.py` implements product lookup,
-  recommendations, stock checks, and cart operations.
-- `app/cart.py` stores cart contents as product IDs and quantities. The cart is saved in the current
-  Agent Kernel session.
-- `app/order_tools.py` prepares and confirms demo orders. It checks the cart and stock again before
-  creating an order ID, then clears the cart.
-- `app/hooks.py` contains the empty-request check and response footer.
+- `src/shopping_agent/app/agents.py` configures the main assistant, its tools, instructions, and
+  specialist handoffs.
+- `src/shopping_agent/app/product_agent.py` and `src/shopping_agent/app/order_agent.py` define the
+  product and order specialists.
+- `src/shopping_agent/app/data.py` contains the sample product catalog.
+  `src/shopping_agent/app/tools.py` implements product lookup, recommendations, stock checks, and
+  cart operations.
+- `src/shopping_agent/app/cart.py` stores cart contents as product IDs and quantities. The cart is
+  saved in the current Agent Kernel session.
+- `src/shopping_agent/app/order_tools.py` prepares and confirms demo orders. It checks the cart and
+  stock again before creating an order ID, then clears the cart.
+- `src/shopping_agent/app/hooks.py` contains the empty-request check and response footer.
 
 ## Run the interactive CLI
 
@@ -40,7 +43,7 @@ From this directory:
 ```bash
 uv sync
 export OPENAI_API_KEY="your-api-key"
-uv run python main.py
+uv run shopping-agent
 ```
 
 The model defaults to `gpt-4.1-mini`. Set `OPENAI_MODEL` to use a different model.
@@ -62,11 +65,11 @@ setup, use a configuration with local session and queue backends.
 Run the shopping-agent tests from this directory:
 
 ```bash
-uv run pytest tests/
+uv run --with pytest pytest tests/
 ```
 
 ## Current demo limitations
 
-The catalog is a hard-coded sample in `app/data.py`; product search and stock checks do not use a
-live commerce database or inventory service. Checkout creates a demo order only—it does not charge
-customers or submit an order to a real store.
+The catalog is a hard-coded sample in `src/shopping_agent/app/data.py`; product search and stock
+checks do not use a live commerce database or inventory service. Checkout creates a demo order
+only—it does not charge customers or submit an order to a real store.

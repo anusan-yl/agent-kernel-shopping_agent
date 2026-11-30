@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from agentkernel.pipeline import AgentRunner
-from main import register_agents
+from shopping_agent.main import register_agents
 
 
 def main():

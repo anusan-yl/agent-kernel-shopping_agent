@@ -3,10 +3,10 @@ import os
 from agents import Agent as OpenAIAgent
 from agentkernel.openai import OpenAIToolBuilder
 
-from app.product_agent import product_agent
-from app.order_agent import order_agent
+from .product_agent import product_agent
+from .order_agent import order_agent
 
-from app.tools import (
+from .tools import (
     get_category_list,
     list_products,
     search_products,

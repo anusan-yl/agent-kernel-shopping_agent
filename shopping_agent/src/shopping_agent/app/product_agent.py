@@ -2,7 +2,7 @@ from agents import Agent as OpenAIAgent
 
 from agentkernel.openai import OpenAIToolBuilder
 
-from app.tools import (
+from .tools import (
     list_products,
     search_products,
     get_product_details,

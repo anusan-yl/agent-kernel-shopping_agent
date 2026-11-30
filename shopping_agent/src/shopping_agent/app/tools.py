@@ -1,7 +1,7 @@
-from app.data import PRODUCTS
+from .data import PRODUCTS
 
 from agentkernel.core import ToolContext
-from app.cart import ShoppingCart
+from .cart import ShoppingCart
 
 
 def list_products() -> list:
