@@ -39,10 +39,7 @@ from ...core.event import (
     RunPaused,
 )
 
-from ...core.model import (
-    AgentPausedReplyAny,
-    ResumeDecision,
-)
+from ...core.model import AgentPausedReplyAny, ResumeDecision, AgentResumeRequestAny
 
 from ...core.paused_run import (
     PausedRun,
@@ -664,7 +661,7 @@ class StrandsRunner(BaseRunner):
         """Reject new prompts submitted alongside a resume request."""
 
         for request in requests:
-            if isinstance(request, AgentRequestAny):
+            if isinstance(request, (AgentRequestAny, AgentResumeRequestAny)):
                 continue
 
             if isinstance(request, AgentRequestText) and not request.prompt:

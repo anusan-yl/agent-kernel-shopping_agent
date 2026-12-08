@@ -13,7 +13,7 @@ from strands.types.content import ContentBlock
 
 
 from agentkernel.core import Runtime, Session, ToolContext
-from agentkernel.core.model import AgentReplyText, AgentRequestText
+from agentkernel.core.model import AgentReplyText, AgentRequestText, AgentRequest
 from agentkernel.core.session.in_memory import InMemorySessionStore
 from agentkernel.core.tool import SystemToolFactory
 from agentkernel.framework.strands.strands import (
@@ -739,6 +739,7 @@ class FakeAgentResult:
     ) -> None:
         self.stop_reason = stop_reason
         self.text = text
+        self.interrupts = []
 
     def __str__(self) -> str:
         return self.text
@@ -1344,3 +1345,156 @@ async def test_runtime_session_persistence(monkeypatch) -> None:
         assert native.messages[0]["content"][0].get("text") == ("My name is John")
 
         assert native.messages[2]["content"][0].get("text") == ("I need a laptop")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["approved", "denied"])
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_runtime_strands_hitl(
+    monkeypatch,
+    status,
+    streaming,
+):
+    from types import SimpleNamespace
+
+    from agentkernel.core.event import RunPaused
+    from agentkernel.core.model import (
+        AgentPausedReplyAny,
+        AgentResumeRequestAny,
+        ResumeDecision,
+    )
+    from agentkernel.core.paused_run import PausedRunState
+
+    runtime = Runtime(InMemorySessionStore())
+    runner = StrandsRunner()
+
+    agent = StrandsAgent(
+        name="hitl_assistant",
+        runner=runner,
+        spec=StrandsAgentSpec(
+            name="hitl_assistant",
+            model_factory=NoInferenceModel,
+            description="HITL test assistant",
+            system_prompt="You are a test assistant.",
+            tools=[],
+        ),
+    )
+
+    native_instances = []
+
+    async def fake_invoke(native, content):
+        native_instances.append(native)
+
+        if "interruptResponse" in content[0]:
+            interrupt = content[0]["interruptResponse"]
+
+            assert interrupt["interruptId"] == "approval-001"
+            assert interrupt["response"] == status
+
+            # Verify that the previous snapshot was restored.
+            assert native.messages[0]["content"][0]["text"] == ("Please approve the operation")
+
+            native.messages.append(
+                {
+                    "role": "assistant",
+                    "content": [{"text": status}],
+                }
+            )
+
+            return FakeAgentResult(text=status)
+
+        native.messages.append(
+            {
+                "role": "user",
+                "content": content,
+            }
+        )
+
+        result = FakeAgentResult(stop_reason="interrupt")
+
+        result.interrupts = [
+            SimpleNamespace(
+                id="approval-001",
+                name="approval",
+                reason="Approve this operation?",
+            )
+        ]
+
+        return result
+
+    async def fake_stream(native, content):
+        result = await fake_invoke(native, content)
+
+        if result.stop_reason == "end_turn":
+            yield {"data": str(result)}
+
+        yield {"result": result}
+
+    monkeypatch.setattr(Agent, "invoke_async", fake_invoke)
+    monkeypatch.setattr(Agent, "stream_async", fake_stream)
+
+    with runtime:
+        runtime.register(agent)
+
+        session = runtime.sessions().new("hitl-session")
+
+        requests: list[AgentRequest] = [AgentRequestText(prompt="Please approve the operation")]
+        # Phase 1: Execute and pause.
+        if streaming:
+            chunks = [chunk async for chunk in runtime.stream(agent, session, requests)]
+
+            paused = next(chunk.event for chunk in chunks if isinstance(chunk.event, RunPaused))
+
+            assert chunks[-1].done is True
+
+        else:
+            paused = await runtime.run(agent, session, requests)
+
+            assert isinstance(paused, AgentPausedReplyAny)
+
+        # Phase 2: Check the saved paused run.
+        session = runtime.sessions().load("hitl-session")
+
+        record = PausedRunState.get(session, paused.run_id)
+
+        assert record is not None
+        assert record.agent == agent.name
+        assert record.runner == runner.name
+        assert len(record.interruptions) == 1
+        assert record.payload is not None
+
+        # Phase 3: Submit the human decision.
+        resume_requests: list[AgentRequest] = [
+            AgentResumeRequestAny(
+                run_id=paused.run_id,
+                decisions=[
+                    ResumeDecision(
+                        id="approval-001",
+                        status=status,
+                    )
+                ],
+            )
+        ]
+        # Phase 4: Resume execution.
+        if streaming:
+            chunks = [chunk async for chunk in runtime.stream(agent, session, resume_requests)]
+
+            response = "".join(chunk.delta or "" for chunk in chunks)
+
+            assert response == status
+            assert chunks[-1].done is True
+
+        else:
+            reply = await runtime.run(agent, session, resume_requests)
+
+            assert isinstance(reply, AgentReplyText)
+            assert reply.response == status
+
+        # Phase 5: Verify cleanup.
+        session = runtime.sessions().load("hitl-session")
+
+        assert PausedRunState.list(session) == []
+
+        # Verify separate native agent instances.
+        assert len(native_instances) == 2
+        assert native_instances[0] is not native_instances[1]
