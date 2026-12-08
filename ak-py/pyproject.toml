@@ -246,6 +246,9 @@ opik = [
 jev = [
     "typesafe-sdk>=0.7.2,<0.8",
 ]
+strands = [
+    "strands-agents>=1.68.0,<1.69.0",
+]
 
 [project.scripts]
 ak = "agentkernel.cli.ak:main"
