@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 import asyncio
+from copy import deepcopy
 import pytest
 
 from strands import Agent
@@ -54,8 +55,7 @@ class NoInferenceModel(Model):
 
 class FakeResponseModel(NoInferenceModel):
 
-    async def stream(self, *args: Any, **kwargs: Any) -> Any:
-
+    async def stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
         yield {"messageStart": {"role": "assistant"}}
 
         yield {"contentBlockDelta": {"delta": {"text": "Hello John"}}}
@@ -1207,6 +1207,150 @@ class TestStrandsRunnerExecution:
 
         assert session.get_framework_context() == {"cart": ["Laptop"]}
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [False, True])
+    async def test_resolved_run_options(self, monkeypatch, streaming):
+        runner = StrandsRunner()
+        agent = self.create_wrapper()
+        session = Session("001")
+        requests: list[AgentRequest] = [AgentRequestText(prompt="Hello")]
+
+        options = {
+            "invocation_state": {"customer_id": "C001"},
+            "idempotency_token": "request-001",
+        }
+
+        agent.resolve_run_options = AsyncMock(return_value=options)
+
+        received = []
+
+        async def invoke(native, content, **kwargs):
+            received.append((content, kwargs))
+            return FakeAgentResult()
+
+        async def stream(native, content, **kwargs):
+            received.append((content, kwargs))
+            yield {"data": "Success"}
+            yield {"result": FakeAgentResult()}
+
+        monkeypatch.setattr(Agent, "invoke_async", invoke)
+        monkeypatch.setattr(Agent, "stream_async", stream)
+
+        if streaming:
+            events = [event async for event in runner.stream(agent, session, requests)]
+            assert events
+        else:
+            reply = await runner.run(agent, session, requests)
+
+            assert isinstance(reply, AgentReplyText)
+            assert reply.response == "Success"
+
+        agent.resolve_run_options.assert_awaited_once_with(session, requests)
+
+        assert received == [
+            (
+                [{"text": "Hello"}],
+                {
+                    "invocation_state": {"customer_id": "C001"},
+                    "idempotency_token": "request-001",
+                },
+            )
+        ]
+
+        assert options == {
+            "invocation_state": {"customer_id": "C001"},
+            "idempotency_token": "request-001",
+        }
+
+    def test_ak_owned_run_options_are_protected(self):
+        runner = StrandsRunner()
+
+        callback = Mock()
+
+        options = {
+            "prompt": "Unwanted prompt",
+            "callback_handler": callback,
+            "invocation_state": {"customer_id": "C001"},
+        }
+
+        kwargs = runner._native_run_kwargs(options)
+
+        assert kwargs == {
+            "invocation_state": {"customer_id": "C001"},
+        }
+
+        assert options["prompt"] == "Unwanted prompt"
+        assert options["callback_handler"] is callback
+        assert kwargs is not options
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "structured_output_model",
+            "structured_output_prompt",
+        ],
+    )
+    def test_unsupported_structured_output_options(self, key):
+        runner = StrandsRunner()
+
+        with pytest.raises(ValueError, match=key):
+            runner._native_run_kwargs({key: object()})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [False, True])
+    async def test_invocation_state_mutation_protection(self, monkeypatch, streaming):
+        runner = StrandsRunner()
+        agent = self.create_wrapper()
+        session = Session("001")
+
+        requests: list[AgentRequest] = [AgentRequestText(prompt="Hello")]
+
+        invocation_state = {"customer_id": "C001"}
+
+        options = {
+            "invocation_state": invocation_state,
+        }
+
+        agent.resolve_run_options = AsyncMock(return_value=options)
+
+        received = []
+
+        async def invoke(native, content, **kwargs):
+            state = kwargs["invocation_state"]
+
+            received.append(state)
+
+            # Simulate native Strands SDK mutation.
+            state["agent"] = native
+
+            return FakeAgentResult()
+
+        async def stream(native, content, **kwargs):
+            result = await invoke(native, content, **kwargs)
+
+            yield {"data": "Success"}
+            yield {"result": result}
+
+        monkeypatch.setattr(Agent, "invoke_async", invoke)
+        monkeypatch.setattr(Agent, "stream_async", stream)
+
+        if streaming:
+            events = [event async for event in runner.stream(agent, session, requests)]
+            assert events
+        else:
+            reply = await runner.run(agent, session, requests)
+
+            assert isinstance(reply, AgentReplyText)
+            assert reply.response == "Success"
+
+        assert len(received) == 1
+        assert "agent" in received[0]
+
+        assert invocation_state == {"customer_id": "C001"}
+
+        assert received[0] is not invocation_state
+        assert options["invocation_state"] is invocation_state
+
 
 @pytest.mark.asyncio
 async def test_native_execution_snapshot() -> None:
@@ -1350,10 +1494,12 @@ async def test_runtime_session_persistence(monkeypatch) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["approved", "denied"])
 @pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("with_run_options", [False, True])
 async def test_runtime_strands_hitl(
     monkeypatch,
     status,
     streaming,
+    with_run_options,
 ):
     from types import SimpleNamespace
 
@@ -1379,11 +1525,21 @@ async def test_runtime_strands_hitl(
             tools=[],
         ),
     )
+    received_options = []
+
+    if with_run_options:
+        agent.run_options.update(
+            {
+                "invocation_state": {"phase": "initial"},
+                "idempotency_token": "initial-request",
+            }
+        )
 
     native_instances = []
 
-    async def fake_invoke(native, content):
+    async def fake_invoke(native, content, **kwargs):
         native_instances.append(native)
+        received_options.append(deepcopy(kwargs))
 
         if "interruptResponse" in content[0]:
             interrupt = content[0]["interruptResponse"]
@@ -1422,9 +1578,8 @@ async def test_runtime_strands_hitl(
 
         return result
 
-    async def fake_stream(native, content):
-        result = await fake_invoke(native, content)
-
+    async def fake_stream(native, content, **kwargs):
+        result = await fake_invoke(native, content, **kwargs)
         if result.stop_reason == "end_turn":
             yield {"data": str(result)}
 
@@ -1475,6 +1630,14 @@ async def test_runtime_strands_hitl(
                 ],
             )
         ]
+
+        if with_run_options:
+            agent.run_options.update(
+                {
+                    "invocation_state": {"phase": "resume"},
+                    "idempotency_token": "resume-request",
+                }
+            )
         # Phase 4: Resume execution.
         if streaming:
             chunks = [chunk async for chunk in runtime.stream(agent, session, resume_requests)]
@@ -1498,3 +1661,288 @@ async def test_runtime_strands_hitl(
         # Verify separate native agent instances.
         assert len(native_instances) == 2
         assert native_instances[0] is not native_instances[1]
+        if with_run_options:
+            assert received_options == [
+                {
+                    "invocation_state": {"phase": "initial"},
+                    "idempotency_token": "initial-request",
+                },
+                {
+                    "invocation_state": {"phase": "resume"},
+                    "idempotency_token": "resume-request",
+                },
+            ]
+        else:
+            assert received_options == [{}, {}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_strands_multi_agent_thread_order(
+    monkeypatch,
+    streaming,
+):
+    import json
+    from uuid import uuid4
+
+    from agentkernel.core.config import (
+        AKConfig,
+        _ThreadStoreConfig,
+    )
+    from agentkernel.core.model import (
+        BaseRunRequest,
+        Principal,
+    )
+    from agentkernel.identity import IdentityProviderFactory
+    from agentkernel.integration.thread import (
+        AgentThreadRequestHandler,
+        ConversationThreadManager,
+    )
+    from agentkernel.integration.thread.store.in_memory import (
+        InMemoryThreadStore,
+    )
+    from agentkernel.strands import StrandsModule
+
+    # Disable unrelated system features.
+    monkeypatch.setattr(Runtime, "_system_pre_hooks", [])
+    monkeypatch.setattr(Runtime, "_system_post_hooks", [])
+    monkeypatch.setattr(
+        Runtime,
+        "access_gate",
+        staticmethod(lambda: None),
+    )
+
+    monkeypatch.setattr(
+        SystemToolFactory,
+        "get_all",
+        staticmethod(lambda agent_name=None: []),
+    )
+    monkeypatch.setattr(
+        SystemToolFactory,
+        "get_system_prompt_suffix",
+        staticmethod(lambda agent_name=None: ""),
+    )
+
+    # Enable AK Conversation Thread Support.
+    monkeypatch.setattr(
+        AKConfig.get(),
+        "thread",
+        _ThreadStoreConfig(type="in_memory"),
+    )
+
+    # Supply a test identity provider.
+    provider = Mock()
+
+    monkeypatch.setattr(
+        IdentityProviderFactory,
+        "get",
+        classmethod(lambda cls: provider),
+    )
+
+    # Isolate the thread storage from other tests.
+    monkeypatch.setattr(InMemoryThreadStore, "_threads", {})
+    monkeypatch.setattr(InMemoryThreadStore, "_messages", {})
+    monkeypatch.setattr(ConversationThreadManager, "_instance", None)
+
+    class ThreadResponseModel(FakeResponseModel):
+
+        def __init__(self, response):
+            super().__init__()
+            self.response = response
+
+        async def stream(self, *args, **kwargs):
+            async for event in super().stream(*args, **kwargs):
+                if "contentBlockDelta" in event:
+                    event = {"contentBlockDelta": {"delta": {"text": self.response}}}
+
+                yield event
+
+    session_id = f"strands-thread-{uuid4().hex}"
+
+    principal = Principal(
+        subject="test-user",
+        provider="static",
+        namespace="static",
+    )
+
+    session_store = InMemorySessionStore()
+
+    with Runtime(session_store) as runtime:
+
+        runner = StrandsRunner()
+
+        module = StrandsModule(
+            [
+                StrandsAgentSpec(
+                    name="shopping_agent",
+                    model_factory=lambda: ThreadResponseModel("Shopping response"),
+                ),
+                StrandsAgentSpec(
+                    name="payment_agent",
+                    model_factory=lambda: ThreadResponseModel("Payment response"),
+                ),
+            ],
+            runner=runner,
+        )
+
+        manager = ConversationThreadManager.get()
+
+        assert manager is not None
+
+        handler = AgentThreadRequestHandler()
+
+        turns = [
+            (
+                "shopping_agent",
+                "I want to buy a laptop",
+                "Shopping response",
+            ),
+            (
+                "payment_agent",
+                "Can I pay by card?",
+                "Payment response",
+            ),
+            (
+                "shopping_agent",
+                "Is the laptop available?",
+                "Shopping response",
+            ),
+            (
+                "payment_agent",
+                "Proceed with payment",
+                "Payment response",
+            ),
+        ]
+
+        expected = []
+
+        # Execute four sequential turns using the same AK session.
+        for agent_name, prompt, response in turns:
+
+            request = BaseRunRequest(
+                session_id=session_id,
+                agent=agent_name,
+                prompt=prompt,
+                principal=principal,
+                thread_name="Shopping conversation",
+            )
+
+            if streaming:
+
+                generator = await handler._stream_with_recording(request)
+
+                frames = [json.loads(frame.removeprefix("data: ").strip()) async for frame in generator]
+
+                assert not any(frame.get("error") for frame in frames)
+
+                assert frames[-1]["done"] is True
+
+                text = "".join(frame.get("delta") or "" for frame in frames)
+
+                assert text == response
+
+            else:
+                result = await handler._run_with_recording(request)
+
+                assert isinstance(result, dict)
+
+                text = result["result"]
+                assert isinstance(text, str)
+                assert text.rstrip("\n") == response
+
+            expected.extend(
+                [
+                    ("user", prompt),
+                    ("assistant", response),
+                ]
+            )
+
+            # Verify chronological history after every turn.
+            actual = []
+
+            for message in manager.get_messages(session_id).messages:
+                content = message.content
+
+                assert isinstance(content, str)
+
+                if message.role == "assistant":
+                    content = content.rstrip("\n")
+
+                actual.append((message.role, content))
+
+            assert actual == expected
+
+        # Verify all eight messages are recorded.
+        messages = manager.get_messages(session_id).messages
+
+        assert len(messages) == 8
+
+        print("\nTHREAD HISTORY:")
+
+        for index, message in enumerate(messages, start=1):
+            print(
+                index,
+                message.role,
+                message.content,
+            )
+
+        # Reload the saved AK session.
+        loaded = session_store.load(
+            session_id,
+            strict=True,
+        )
+
+        strands_session = loaded.get("strands")
+
+        assert isinstance(
+            strands_session,
+            StrandsSession,
+        )
+
+        assert set(strands_session._snapshots) == {
+            "shopping_agent",
+            "payment_agent",
+        }
+
+        # Restore each native agent independently.
+        shopping_agent = module.get_agent("shopping_agent")
+        payment_agent = module.get_agent("payment_agent")
+
+        assert isinstance(shopping_agent, StrandsAgent)
+        assert isinstance(payment_agent, StrandsAgent)
+
+        shopping, _ = runner._prepare_session(
+            shopping_agent,
+            loaded,
+        )
+
+        payment, _ = runner._prepare_session(
+            payment_agent,
+            loaded,
+        )
+
+        def user_prompts(native):
+            return [block["text"] for message in native.messages if message["role"] == "user" for block in message["content"] if "text" in block]
+
+        assert user_prompts(shopping) == [
+            "I want to buy a laptop",
+            "Is the laptop available?",
+        ]
+
+        assert user_prompts(payment) == [
+            "Can I pay by card?",
+            "Proceed with payment",
+        ]
+
+        assert len(shopping.messages) == 4
+        assert len(payment.messages) == 4
+
+        print("\nSHOPPING AGENT HISTORY:")
+        print(shopping.messages)
+
+        print("\nPAYMENT AGENT HISTORY:")
+        print(payment.messages)
+
+        print("\nPASS: Global thread order preserved")
+        print("PASS: Independent agent snapshots preserved")
+        print("PASS: Native snapshots restored successfully")

@@ -38,13 +38,13 @@ from ...core.event import (
     PausedInterruption,
     RunPaused,
 )
-
 from ...core.model import AgentPausedReplyAny, ResumeDecision, AgentResumeRequestAny
-
 from ...core.paused_run import (
     PausedRun,
     PausedRunState,
 )
+from ...core.config import AKConfig
+from ...core.module import Module
 
 FRAMEWORK = "strands"
 
@@ -313,11 +313,9 @@ class StrandsRunner(BaseRunner):
         content: list[InterruptResponseContent] = []
 
         for decision in decisions:
-
             if decision.status is not None:
                 if decision.payload is not None:
                     raise ValueError("Cannot combine status and payload")
-
                 response = decision.status
 
             elif decision.payload is not None:
@@ -359,6 +357,40 @@ class StrandsRunner(BaseRunner):
         """Indicate that the runner supports pause and resume."""
         return True
 
+    def _native_run_kwargs(
+        self,
+        options: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Build native Strands invocation arguments."""
+
+        kwargs = self._native_kwargs(options)
+
+        # AK owns the request and resume content.
+        kwargs.pop("prompt", None)
+
+        # AK controls native streaming.
+        kwargs.pop("callback_handler", None)
+
+        # Structured output is not supported yet.
+        for key in (
+            "structured_output_model",
+            "structured_output_prompt",
+        ):
+            if key in kwargs:
+                raise ValueError(f"Strands run option '{key}' is not supported yet")
+
+        # Strands mutates invocation_state during execution.
+        # Protect the caller's original dictionary.
+        invocation_state = kwargs.get("invocation_state")
+
+        if invocation_state is not None:
+            if not isinstance(invocation_state, dict):
+                raise TypeError("invocation_state must be a dictionary")
+
+            kwargs["invocation_state"] = dict(invocation_state)
+
+        return kwargs
+
     async def run(
         self,
         agent: StrandsAgent,
@@ -395,9 +427,6 @@ class StrandsRunner(BaseRunner):
             # Resolve per-run options.
             options = await agent.resolve_run_options(session, requests)
 
-            if options:
-                raise ValueError("Strands run options are not supported yet")
-
             # Prepare framework context.
             incoming = self._load_framework_context(session)
             produced = deepcopy(incoming)
@@ -407,8 +436,12 @@ class StrandsRunner(BaseRunner):
             # Create agent and restore previous snapshot.
             native_agent, strands_session = self._prepare_session(agent, session)
 
-            # Execute native agent.
-            result = await native_agent.invoke_async(content)
+            kwargs = self._native_run_kwargs(options)
+
+            result = await native_agent.invoke_async(
+                content,
+                **kwargs,
+            )
 
             # Handle interrupted execution.
             if result.stop_reason == "interrupt":
@@ -504,9 +537,6 @@ class StrandsRunner(BaseRunner):
                 requests,
             )
 
-            if options:
-                raise ValueError("Strands run options are not supported yet")
-
             # Restore framework context.
             incoming = self._load_framework_context(session)
 
@@ -517,9 +547,12 @@ class StrandsRunner(BaseRunner):
             # Get the normal Strands session.
             strands_session = self._session(session)
 
-            # Resume native execution.
-            result = await native_agent.invoke_async(content)
+            kwargs = self._native_run_kwargs(options)
 
+            result = await native_agent.invoke_async(
+                content,
+                **kwargs,
+            )
             # Execution may require another human decision.
             if result.stop_reason == "interrupt":
 
@@ -693,9 +726,6 @@ class StrandsRunner(BaseRunner):
 
             options = await agent.resolve_run_options(session, requests)
 
-            if options:
-                raise ValueError("Strands run options are not supported yet")
-
             incoming = self._load_framework_context(session)
             produced = deepcopy(incoming)
 
@@ -704,9 +734,11 @@ class StrandsRunner(BaseRunner):
             result = None
             message_id = None
 
+            kwargs = self._native_run_kwargs(options)
+
             events = cast(
                 AsyncGenerator[Any, None],
-                native_agent.stream_async(content),
+                native_agent.stream_async(content, **kwargs),
             )
 
             async with aclosing(events):
@@ -799,6 +831,13 @@ class StrandsAgent(BaseAgent):
     Maintains reusable agent configuration and creates
     a fresh native Strands Agent for each request.
     """
+
+    RESERVED_RUN_OPTIONS = {
+        "prompt": "Agent Kernel manages request and resume content",
+        "callback_handler": "Agent Kernel manages native streaming",
+        "structured_output_model": "Structured output support is not implemented yet",
+        "structured_output_prompt": "Structured output support is not implemented yet",
+    }
 
     def __init__(
         self,
@@ -909,3 +948,71 @@ class StrandsAgent(BaseAgent):
             return name
 
         return BaseAgent._native_tool_name(tool)
+
+
+class StrandsModule(Module):
+    """
+    Provides an Agent Kernel module for Strands Agents SDK.
+    """
+
+    def __init__(
+        self,
+        agents: list[StrandsAgentSpec],
+        runner: StrandsRunner | None = None,
+    ) -> None:
+        """
+        Initialize a Strands module.
+
+        :param agents: Reusable Strands agent specifications.
+        :param runner: Optional custom runner.
+        """
+        super().__init__()
+
+        if runner is not None:
+            self.runner = runner
+        elif AKConfig.get().trace.enabled:
+            raise NotImplementedError("Strands tracing is not supported yet")
+        else:
+            self.runner = StrandsRunner()
+
+        self.load(agents)
+
+    def _wrap(
+        self,
+        agent: StrandsAgentSpec,
+        agents: list[StrandsAgentSpec],
+    ) -> BaseAgent:
+        """
+        Wrap a Strands agent specification.
+
+        :param agent: Agent specification to wrap.
+        :param agents: All agent specifications in the module.
+        :return: Agent Kernel Strands agent.
+        """
+        if not isinstance(agent, StrandsAgentSpec):
+            raise TypeError("StrandsModule requires StrandsAgentSpec instances")
+
+        if not isinstance(agent.name, str) or not agent.name.strip():
+            raise ValueError("Strands agents must have a non-empty name")
+
+        if Runtime.access_gate() is not None:
+            raise PermissionError("Strands authorization is not supported yet")
+
+        return StrandsAgent(
+            agent.name,
+            self.runner,
+            agent,
+        )
+
+    def load(
+        self,
+        agents: list[StrandsAgentSpec],
+    ) -> StrandsModule:
+        """
+        Load and register Strands agents.
+
+        :param agents: Agent specifications to load.
+        :return: This module.
+        """
+        super().load(agents)
+        return self
