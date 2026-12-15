@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
 from uuid import uuid4
-from contextlib import aclosing
-
 
 from strands import Agent, tool
 from strands.models.model import Model
@@ -15,36 +14,34 @@ from strands.types import Snapshot
 from strands.types.content import ContentBlock
 from strands.types.interrupt import InterruptResponseContent
 
-
 from ...core import Agent as BaseAgent
 from ...core import Runner as BaseRunner
-from ...core import Session, ToolBuilder
-from ...core import Runtime, ToolContext
+from ...core import Runtime, Session, ToolBuilder, ToolContext
+from ...core.config import AKConfig
+from ...core.event import (
+    MessageEnd,
+    MessageStart,
+    PausedInterruption,
+    RunPaused,
+    StreamEvent,
+    TextDelta,
+)
 from ...core.model import (
+    AgentPausedReplyAny,
     AgentReply,
     AgentReplyText,
     AgentRequest,
     AgentRequestAny,
     AgentRequestText,
+    AgentResumeRequestAny,
+    ResumeDecision,
 )
-from ...core.util.error_util import user_facing_error_message
-from ...core.event import (
-    MessageStart,
-    TextDelta,
-    MessageEnd,
-    StreamEvent,
-)
-from ...core.event import (
-    PausedInterruption,
-    RunPaused,
-)
-from ...core.model import AgentPausedReplyAny, ResumeDecision, AgentResumeRequestAny
+from ...core.module import Module
 from ...core.paused_run import (
     PausedRun,
     PausedRunState,
 )
-from ...core.config import AKConfig
-from ...core.module import Module
+from ...core.util.error_util import user_facing_error_message
 
 FRAMEWORK = "strands"
 
@@ -360,34 +357,29 @@ class StrandsRunner(BaseRunner):
     def _native_run_kwargs(
         self,
         options: dict[str, Any],
+        framework_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Build native Strands invocation arguments."""
 
         kwargs = self._native_kwargs(options)
 
-        # AK owns the request and resume content.
-        kwargs.pop("prompt", None)
-
-        # AK controls native streaming.
-        kwargs.pop("callback_handler", None)
-
-        # Structured output is not supported yet.
-        for key in (
-            "structured_output_model",
-            "structured_output_prompt",
-        ):
-            if key in kwargs:
-                raise ValueError(f"Strands run option '{key}' is not supported yet")
-
-        # Strands mutates invocation_state during execution.
-        # Protect the caller's original dictionary.
         invocation_state = kwargs.get("invocation_state")
 
         if invocation_state is not None:
             if not isinstance(invocation_state, dict):
                 raise TypeError("invocation_state must be a dictionary")
 
-            kwargs["invocation_state"] = dict(invocation_state)
+            # Strands mutates invocation_state during execution.
+            invocation_state = dict(invocation_state)
+
+        if framework_context is not None:
+            if invocation_state is None:
+                invocation_state = {}
+
+            invocation_state["framework_context"] = framework_context
+
+        if invocation_state is not None:
+            kwargs["invocation_state"] = invocation_state
 
         return kwargs
 
@@ -436,7 +428,7 @@ class StrandsRunner(BaseRunner):
             # Create agent and restore previous snapshot.
             native_agent, strands_session = self._prepare_session(agent, session)
 
-            kwargs = self._native_run_kwargs(options)
+            kwargs = self._native_run_kwargs(options, produced)
 
             result = await native_agent.invoke_async(
                 content,
@@ -547,7 +539,7 @@ class StrandsRunner(BaseRunner):
             # Get the normal Strands session.
             strands_session = self._session(session)
 
-            kwargs = self._native_run_kwargs(options)
+            kwargs = self._native_run_kwargs(options, produced)
 
             result = await native_agent.invoke_async(
                 content,
@@ -734,7 +726,7 @@ class StrandsRunner(BaseRunner):
             result = None
             message_id = None
 
-            kwargs = self._native_run_kwargs(options)
+            kwargs = self._native_run_kwargs(options, produced)
 
             events = cast(
                 AsyncGenerator[Any, None],
@@ -767,11 +759,14 @@ class StrandsRunner(BaseRunner):
             # Handle interrupted execution.
             if result.stop_reason == "interrupt":
 
-                self._store_framework_context(
-                    session,
-                    incoming,
-                    produced,
-                )
+                try:
+                    self._store_framework_context(
+                        session,
+                        incoming,
+                        produced,
+                    )
+                except Exception as e:
+                    self._log_framework_context_stream_failure(session, e)
 
                 paused = self._paused_reply(
                     agent,
@@ -807,11 +802,14 @@ class StrandsRunner(BaseRunner):
                 native_agent,
             )
 
-            self._store_framework_context(
-                session,
-                incoming,
-                produced,
-            )
+            try:
+                self._store_framework_context(
+                    session,
+                    incoming,
+                    produced,
+                )
+            except Exception as e:
+                self._log_framework_context_stream_failure(session, e)
 
             if record is not None:
                 PausedRunState.clear(session, record.id)
