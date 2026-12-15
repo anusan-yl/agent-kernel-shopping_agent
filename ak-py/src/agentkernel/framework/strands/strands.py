@@ -29,6 +29,7 @@ from ...core.event import (
 from ...core.model import (
     AgentPausedReplyAny,
     AgentReply,
+    AgentReplyAny,
     AgentReplyText,
     AgentRequest,
     AgentRequestAny,
@@ -51,6 +52,8 @@ _SUPPORTED_RUN_OPTIONS = {
     "limits",
     "cancel_signal",
     "invocation_context",
+    "structured_output_model",
+    "structured_output_prompt",
 }
 
 _log = logging.getLogger("ak.strands.runner")
@@ -413,6 +416,17 @@ class StrandsRunner(BaseRunner):
 
         return kwargs
 
+    @staticmethod
+    def _validate_completed_result(result: Any) -> None:
+        """Validate the terminal result of a Strands execution."""
+        if result.stop_reason in ("end_turn", "stop_sequence"):
+            return
+
+        if result.stop_reason == "tool_use" and getattr(result, "structured_output", None) is not None:
+            return
+
+        raise RuntimeError(f"Strands execution stopped: {result.stop_reason}")
+
     async def run(
         self,
         agent: StrandsAgent,
@@ -476,11 +490,8 @@ class StrandsRunner(BaseRunner):
                 )
 
             # Validate completed execution.
-            if result.stop_reason not in (
-                "end_turn",
-                "stop_sequence",
-            ):
-                raise RuntimeError(f"Strands execution stopped: {result.stop_reason}")
+            self._validate_completed_result(result)
+
             # Capture the completed conversation.
             self._finalize_session(
                 agent.name,
@@ -496,6 +507,14 @@ class StrandsRunner(BaseRunner):
                     "Session '%s': framework context write-back failed",
                     session.id if session is not None else None,
                 )
+
+            structured = AgentReplyAny.from_output(
+                getattr(result, "structured_output", None),
+                prompt,
+            )
+
+            if structured is not None:
+                return structured
 
             return AgentReplyText(
                 response=str(result).rstrip("\n"),
@@ -584,11 +603,7 @@ class StrandsRunner(BaseRunner):
                 )
 
             # Validate completed execution.
-            if result.stop_reason not in (
-                "end_turn",
-                "stop_sequence",
-            ):
-                raise RuntimeError(f"Strands execution stopped: " f"{result.stop_reason}")
+            self._validate_completed_result(result)
 
             # Save the completed conversation.
             self._finalize_session(
@@ -612,6 +627,13 @@ class StrandsRunner(BaseRunner):
                     "Session '%s': framework context write-back failed",
                     session.id if session is not None else None,
                 )
+
+            structured = AgentReplyAny.from_output(
+                getattr(result, "structured_output", None),
+            )
+
+            if structured is not None:
+                return structured
 
             return AgentReplyText(
                 response=str(result).rstrip("\n"),
@@ -797,11 +819,7 @@ class StrandsRunner(BaseRunner):
                 return
 
             # Validate completed execution.
-            if result.stop_reason not in (
-                "end_turn",
-                "stop_sequence",
-            ):
-                raise RuntimeError(f"Strands execution stopped: " f"{result.stop_reason}")
+            self._validate_completed_result(result)
 
             self._finalize_session(
                 agent.name,
@@ -824,6 +842,26 @@ class StrandsRunner(BaseRunner):
             if message_id is not None:
                 yield MessageEnd(message_id=message_id)
 
+            structured = AgentReplyAny.from_output(
+                getattr(result, "structured_output", None),
+            )
+
+            if structured is not None:
+                structured_message_id = uuid4().hex
+
+                yield MessageStart(
+                    message_id=structured_message_id,
+                )
+
+                yield TextDelta(
+                    message_id=structured_message_id,
+                    content=str(structured),
+                )
+
+                yield MessageEnd(
+                    message_id=structured_message_id,
+                )
+
         finally:
             if context is not None:
                 context.reset()
@@ -840,8 +878,6 @@ class StrandsAgent(BaseAgent):
     RESERVED_RUN_OPTIONS = {
         "prompt": "Agent Kernel manages request and resume content",
         "callback_handler": "Agent Kernel manages native streaming",
-        "structured_output_model": "Structured output support is not implemented yet",
-        "structured_output_prompt": "Structured output support is not implemented yet",
     }
 
     def validate_run_options(self, options: Mapping[str, Any]) -> None:
