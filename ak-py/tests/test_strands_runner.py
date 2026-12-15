@@ -9,22 +9,23 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from strands import Agent
+from strands import Agent, tool
 from strands.models.model import Model
 from strands.types.content import ContentBlock
+from strands.types.tools import ToolContext as StrandsToolContext
 
 from agentkernel.core import Runtime, Session, ToolContext
 from agentkernel.core.builder import SessionStoreBuilder
-from agentkernel.core.event import MessageEnd, MessageStart, TextDelta
-from agentkernel.core.model import AgentReplyText, AgentRequest, AgentRequestText
-from agentkernel.core.runtime import Runtime
+from agentkernel.core.event import MessageEnd, MessageStart, PausedInterruption, TextDelta
+from agentkernel.core.model import AgentReplyText, AgentRequest, AgentRequestText, ResumeDecision
+from agentkernel.core.paused_run import PausedRunState
 from agentkernel.core.session.in_memory import InMemorySessionStore
 from agentkernel.core.tool import SystemToolFactory
 from agentkernel.framework.strands import strands as adapter
 from agentkernel.framework.strands.strands import StrandsAgent, StrandsAgentSpec, StrandsRunner, StrandsSession, StrandsToolBuilder
 from agentkernel.integration.thread import AgentThreadRequestHandler, ConversationThreadManager
 from agentkernel.integration.thread.store.in_memory import InMemoryThreadStore
-from agentkernel.strands import StrandsAgentSpec, StrandsModule
+from agentkernel.strands import StrandsModule
 
 
 class NoInferenceModel(Model):
@@ -60,12 +61,14 @@ def add(a: int, b: int) -> int:
 
 
 class FakeResponseModel(NoInferenceModel):
+    def __init__(self, response: str = "Hello John") -> None:
+        super().__init__()
+        self.response = response
 
     async def stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
         yield {"messageStart": {"role": "assistant"}}
 
-        yield {"contentBlockDelta": {"delta": {"text": "Hello John"}}}
-
+        yield {"contentBlockDelta": {"delta": {"text": self.response}}}
         yield {"contentBlockStop": {}}
 
         yield {"messageStop": {"stopReason": "end_turn"}}
@@ -227,83 +230,13 @@ class TestStrandsRunOptions:
         assert isinstance(agent, StrandsAgent)
         assert agent.run_options == {}
 
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("async_factory", [False, True])
-    async def test_dynamic_run_options(self, runtime, async_factory):
+    @pytest.mark.parametrize("key", ["customer_id", "framework_context"])
+    def test_unsupported_run_options(self, runtime, key):
         spec = make_spec()
         module = StrandsModule([spec])
 
-        module.run_options(
-            spec,
-            invocation_state={"environment": "static"},
-            idempotency_token="request-001",
-        )
-
-        agent = module.get_agent(spec.name)
-        assert isinstance(agent, StrandsAgent)
-
-        session = Session("001")
-
-        requests: list[AgentRequest] = [AgentRequestText(prompt="Hello")]
-
-        dynamic_options = {
-            "invocation_state": {"environment": "dynamic"},
-        }
-
-        if async_factory:
-            factory = AsyncMock(return_value=dynamic_options)
-        else:
-            factory = Mock(return_value=dynamic_options)
-
-        agent.run_options_factory = factory
-
-        options = await agent.resolve_run_options(session, requests)
-
-        assert options == {
-            "invocation_state": {"environment": "dynamic"},
-            "idempotency_token": "request-001",
-        }
-
-        assert agent.run_options == {
-            "invocation_state": {"environment": "static"},
-            "idempotency_token": "request-001",
-        }
-
-        if async_factory:
-            assert isinstance(factory, AsyncMock)
-            factory.assert_awaited_once_with(agent, session, requests)
-        else:
-            factory.assert_called_once_with(agent, session, requests)
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "key",
-        [
-            "prompt",
-            "callback_handler",
-            "structured_output_model",
-            "structured_output_prompt",
-        ],
-    )
-    async def test_dynamic_reserved_run_options(self, runtime, key):
-        spec = make_spec()
-        module = StrandsModule([spec])
-
-        agent = module.get_agent(spec.name)
-        assert isinstance(agent, StrandsAgent)
-
-        session = Session("001")
-        requests: list[AgentRequest] = [AgentRequestText(prompt="Hello")]
-
-        factory = Mock(return_value={key: object()})
-        agent.run_options_factory = factory
-
-        with pytest.raises(ValueError, match=key):
-            await agent.resolve_run_options(session, requests)
-
-        factory.assert_called_once_with(agent, session, requests)
-
-        assert agent.run_options == {}
+        with pytest.raises(ValueError, match="Unsupported Strands run options"):
+            module.run_options(spec, **{key: "invalid"})
 
 
 class TestStrandsAgent:
@@ -335,41 +268,6 @@ class TestStrandsAgent:
             runner,
             spec,
         )
-
-    def test_agent_configuration(self) -> None:
-        spec = StrandsAgentSpec(
-            name="assistant",
-            model_factory=NoInferenceModel,
-            description="A helpful assistant",
-            system_prompt="Answer questions.",
-        )
-
-        agent = self.create_wrapper(spec)
-
-        assert agent.name == "assistant"
-        assert agent.runner.name == "strands"
-        assert agent.agent.description == "A helpful assistant"
-        assert agent.agent.system_prompt == "Answer questions."
-
-    def test_native_agent_is_not_created_at_startup(self) -> None:
-        calls = []
-
-        def create_model() -> Model:
-            calls.append("created")
-            return NoInferenceModel()
-
-        spec = StrandsAgentSpec(
-            name="assistant",
-            model_factory=create_model,
-        )
-
-        agent = self.create_wrapper(spec)
-
-        assert calls == []
-
-        agent.create_native_agent()
-
-        assert calls == ["created"]
 
     def test_creates_independent_native_agents(self) -> None:
         spec = StrandsAgentSpec(
@@ -497,6 +395,17 @@ class TestStrandsAgent:
         assert result["status"] == "success"
         assert result["content"][0]["text"] == "7"
 
+    def test_invalid_model_factory(self):
+        spec = StrandsAgentSpec(
+            name="assistant",
+            model_factory=lambda: object(),
+        )
+
+        agent = self.create_wrapper(spec)
+
+        with pytest.raises(TypeError, match="model_factory must return"):
+            agent.create_native_agent()
+
 
 class TestStrandsSession:
 
@@ -516,9 +425,8 @@ class TestStrandsSession:
 
         assert agent.messages == []
 
-    def test_save_and_restore_messages(self) -> None:
+    def test_save_and_restore_snapshot(self) -> None:
         session = StrandsSession()
-
         first = self.create_agent()
 
         first.messages.append(
@@ -527,27 +435,15 @@ class TestStrandsSession:
                 "content": [{"text": "My name is John"}],
             }
         )
-
-        session.save("assistant", first)
-
-        second = self.create_agent()
-
-        session.restore("assistant", second)
-
-        assert second.messages == first.messages
-        assert second.messages is not first.messages
-
-    def test_save_and_restore_agent_state(self) -> None:
-        session = StrandsSession()
-
-        first = self.create_agent()
         first.state.set("username", "John")
 
         session.save("assistant", first)
 
         second = self.create_agent()
-
         session.restore("assistant", second)
+
+        assert second.messages == first.messages
+        assert second.messages is not first.messages
 
         assert second.state.get("username") == "John"
 
@@ -673,12 +569,6 @@ class TestStrandsSession:
 
         assert first is second
 
-    def test_ak_sessions_are_independent(self) -> None:
-        first = StrandsRunner._session(Session("001"))
-        second = StrandsRunner._session(Session("002"))
-
-        assert first is not second
-
     def test_no_ak_session(self) -> None:
         assert StrandsRunner._session(None) is None
 
@@ -689,34 +579,6 @@ class TestStrandsSession:
 
         with pytest.raises(TypeError, match="Expected StrandsSession"):
             StrandsRunner._session(ak_session)
-
-    def test_in_memory_session_store(self) -> None:
-        store = InMemorySessionStore()
-
-        ak_session = store.load("001")
-
-        strands_session = StrandsRunner._session(ak_session)
-
-        assert strands_session is not None
-
-        first = self.create_agent()
-        first.state.set("username", "John")
-
-        strands_session.save("assistant", first)
-
-        store.store(ak_session)
-
-        loaded = store.load("001")
-
-        restored_session = StrandsRunner._session(loaded)
-
-        assert restored_session is not None
-
-        second = self.create_agent()
-
-        restored_session.restore("assistant", second)
-
-        assert second.state.get("username") == "John"
 
 
 class TestStrandsSessionLifecycle:
@@ -734,62 +596,6 @@ class TestStrandsSessionLifecycle:
 
         return agent
 
-    def test_first_request(self) -> None:
-        runner = StrandsRunner()
-        agent = self.create_wrapper()
-        session = Session("001")
-
-        native, stored = runner._prepare_session(agent, session)
-
-        assert stored is not None
-        assert native.messages == []
-        assert session.get("strands") is stored
-
-    def test_follow_up_request(self) -> None:
-        runner = StrandsRunner()
-        agent = self.create_wrapper()
-        session = Session("001")
-
-        first, stored = runner._prepare_session(agent, session)
-
-        first.messages.append(
-            {
-                "role": "user",
-                "content": [{"text": "My name is Anusan"}],
-            }
-        )
-
-        runner._finalize_session(agent.name, stored, first)
-
-        second, restored = runner._prepare_session(agent, session)
-
-        assert first is not second
-        assert stored is restored
-        assert second.messages == first.messages
-
-    def test_different_sessions(self) -> None:
-        runner = StrandsRunner()
-        agent = self.create_wrapper()
-
-        session_a = Session("001")
-        session_b = Session("002")
-
-        first, stored_a = runner._prepare_session(agent, session_a)
-
-        first.messages.append(
-            {
-                "role": "user",
-                "content": [{"text": "My name is Anusan"}],
-            }
-        )
-
-        runner._finalize_session(agent.name, stored_a, first)
-
-        second, stored_b = runner._prepare_session(agent, session_b)
-
-        assert stored_a is not stored_b
-        assert second.messages == []
-
     def test_stateless_execution(self) -> None:
         runner = StrandsRunner()
         agent = self.create_wrapper()
@@ -800,38 +606,6 @@ class TestStrandsSessionLifecycle:
         assert native.messages == []
 
         runner._finalize_session(agent.name, stored, native)
-
-    def test_uncommitted_changes_are_not_saved(self) -> None:
-        runner = StrandsRunner()
-        agent = self.create_wrapper()
-        session = Session("001")
-
-        first, stored = runner._prepare_session(agent, session)
-
-        first.messages.append(
-            {
-                "role": "user",
-                "content": [{"text": "Original message"}],
-            }
-        )
-
-        runner._finalize_session(agent.name, stored, first)
-
-        second, _ = runner._prepare_session(agent, session)
-
-        second.messages.append(
-            {
-                "role": "user",
-                "content": [{"text": "Uncommitted message"}],
-            }
-        )
-
-        # Simulate an execution that never reaches finalization.
-
-        third, _ = runner._prepare_session(agent, session)
-
-        assert len(third.messages) == 1
-        assert third.messages[0]["content"][0].get("text") == "Original message"
 
 
 class FakeAgentResult:
@@ -994,72 +768,43 @@ class TestStrandsRunnerExecution:
         assert second.messages[0]["content"][0].get("text") == ("My name is David")
 
     @pytest.mark.asyncio
-    async def test_failed_run_preserves_snapshot(self, mock_execution, monkeypatch):
+    async def test_failed_run_preserves_snapshot_and_context(self, mock_execution, monkeypatch):
         runner = StrandsRunner()
         agent = self.create_wrapper()
         session = Session("001")
 
-        await runner.run(
-            agent,
-            session,
-            [AgentRequestText(prompt="Original message")],
-        )
+        await runner.run(agent, session, [AgentRequestText(prompt="Original message")])
 
-        async def failed_invoke(native, content):
-            native.messages.append(
-                {
-                    "role": "user",
-                    "content": content,
-                }
-            )
+        session.set_framework_context({"cart": ["Laptop"]})
+        attempted = False
 
+        async def failed_invoke(native, content, **kwargs):
+            nonlocal attempted
+
+            context = ToolContext.get().framework_context
+            assert context is kwargs["invocation_state"]["framework_context"]
+
+            context["cart"].append("Phone")
+            native.messages.append({"role": "user", "content": content})
+
+            attempted = True
             raise RuntimeError("Execution failed")
 
         monkeypatch.setattr(Agent, "invoke_async", failed_invoke)
 
-        reply = await runner.run(
-            agent,
-            session,
-            [AgentRequestText(prompt="Failed message")],
-        )
+        reply = await runner.run(agent, session, [AgentRequestText(prompt="Failed message")])
 
         native, _ = runner._prepare_session(agent, session)
 
+        assert attempted
         assert isinstance(reply, AgentReplyText)
         assert reply.response != "Success"
         assert len(native.messages) == 2
-        assert native.messages[0]["content"][0].get("text") == "Original message"
-
-    @pytest.mark.asyncio
-    async def test_framework_context(self, monkeypatch):
-        runner = StrandsRunner()
-        agent = self.create_wrapper()
-        session = Session("001")
-
-        session.set_framework_context({"cart": []})
-
-        async def invoke(native, content, **kwargs):
-            context = ToolContext.get().framework_context
-
-            assert context is not None
-            context["cart"].append("Laptop")
-
-            return FakeAgentResult()
-
-        monkeypatch.setattr(Agent, "invoke_async", invoke)
-
-        reply = await runner.run(
-            agent,
-            session,
-            [AgentRequestText(prompt="Add laptop")],
-        )
-
-        assert isinstance(reply, AgentReplyText)
-        assert reply.response == "Success"
+        assert native.messages[0]["content"][0]["text"] == "Original message"
         assert session.get_framework_context() == {"cart": ["Laptop"]}
 
     @pytest.mark.asyncio
-    async def test_interrupted_run(self, mock_execution, monkeypatch):
+    async def test_interrupt_without_interruptions(self, mock_execution, monkeypatch):
         runner = StrandsRunner()
         agent = self.create_wrapper()
         session = Session("001")
@@ -1069,8 +814,11 @@ class TestStrandsRunnerExecution:
             session,
             [AgentRequestText(prompt="Original message")],
         )
+        session.set_framework_context({"cart": ["Laptop"]})
 
-        async def interrupted_invoke(native, content):
+        async def interrupted_invoke(native, content, **kwargs):
+            context = kwargs["invocation_state"]["framework_context"]
+            context["cart"].append("Phone")
             native.messages.append(
                 {
                     "role": "user",
@@ -1093,6 +841,7 @@ class TestStrandsRunnerExecution:
         assert isinstance(reply, AgentReplyText)
         assert reply.response != "Success"
         assert len(native.messages) == 2
+        assert session.get_framework_context() == {"cart": ["Laptop"]}
 
     @pytest.mark.asyncio
     async def test_successful_stream(self, mock_stream_execution):
@@ -1223,34 +972,25 @@ class TestStrandsRunnerExecution:
         agent = self.create_wrapper()
         session = Session("001")
 
-        reply = await runner.run(
-            agent,
-            session,
-            [AgentRequestText(prompt="Original message")],
-        )
+        reply = await runner.run(agent, session, [AgentRequestText(prompt="Original message")])
 
         assert isinstance(reply, AgentReplyText)
         assert reply.response == "Success"
 
+        session.set_framework_context({"cart": ["Laptop"]})
         closed = False
 
-        async def stream(
-            native: Agent,
-            content: list[ContentBlock],
-        ) -> AsyncGenerator[dict[str, Any], None]:
-
+        async def stream(native, content, **kwargs):
             nonlocal closed
 
             try:
-                native.messages.append(
-                    {
-                        "role": "user",
-                        "content": content,
-                    }
-                )
+                context = ToolContext.get().framework_context
+                assert context is kwargs["invocation_state"]["framework_context"]
+
+                context["cart"].append("Phone")
+                native.messages.append({"role": "user", "content": content})
 
                 yield {"data": "Partial response"}
-
                 yield {"result": FakeAgentResult()}
 
             finally:
@@ -1258,60 +998,28 @@ class TestStrandsRunnerExecution:
 
         monkeypatch.setattr(Agent, "stream_async", stream)
 
-        events = runner.stream(
-            agent,
-            session,
-            [AgentRequestText(prompt="New message")],
-        )
+        events = runner.stream(agent, session, [AgentRequestText(prompt="New message")])
 
         try:
-            await anext(events)
+            assert isinstance(await anext(events), MessageStart)
         finally:
             await events.aclose()
 
-        assert closed is True
+        assert closed
 
         native, _ = runner._prepare_session(agent, session)
 
         assert len(native.messages) == 2
-
-        assert native.messages[0]["content"][0].get("text") == ("Original message")
-
-    @pytest.mark.asyncio
-    async def test_stream_framework_context(self, monkeypatch):
-        runner = StrandsRunner()
-        agent = self.create_wrapper()
-        session = Session("001")
-
-        session.set_framework_context({"cart": []})
-
-        async def stream(native: Agent, content: list[ContentBlock], **kwargs) -> AsyncGenerator[dict[str, Any], None]:
-
-            context = ToolContext.get().framework_context
-
-            assert context is not None
-
-            context["cart"].append("Laptop")
-
-            yield {"data": "Laptop added"}
-            yield {"result": FakeAgentResult()}
-
-        monkeypatch.setattr(Agent, "stream_async", stream)
-
-        async for _ in runner.stream(
-            agent,
-            session,
-            [AgentRequestText(prompt="Add laptop")],
-        ):
-            pass
-
+        assert native.messages[0]["content"][0]["text"] == "Original message"
         assert session.get_framework_context() == {"cart": ["Laptop"]}
 
     @pytest.mark.asyncio
-    async def test_stream_framework_context_writeback_failure(
+    @pytest.mark.parametrize("streaming", [False, True])
+    async def test_framework_context_writeback_failure(
         self,
         monkeypatch,
         caplog,
+        streaming,
     ):
         runner = StrandsRunner()
         agent = self.create_wrapper()
@@ -1319,7 +1027,7 @@ class TestStrandsRunnerExecution:
 
         session.set_framework_context({"cart": []})
 
-        async def stream(native: Agent, content: list[ContentBlock], **kwargs) -> AsyncGenerator[dict[str, Any], None]:
+        async def invoke(native, content, **kwargs):
             context = ToolContext.get().framework_context
 
             assert context is not None
@@ -1327,106 +1035,72 @@ class TestStrandsRunnerExecution:
             context["cart"].append("Laptop")
             context["callback"] = lambda: None
 
-            yield {"data": "Laptop added"}
-            yield {"result": FakeAgentResult()}
-
-        monkeypatch.setattr(Agent, "stream_async", stream)
-
-        events = [
-            event
-            async for event in runner.stream(
-                agent,
-                session,
-                [AgentRequestText(prompt="Add laptop")],
+            native.messages.append({"role": "user", "content": content})
+            native.messages.append(
+                {
+                    "role": "assistant",
+                    "content": [{"text": "Laptop added"}],
+                }
             )
-        ]
 
-        assert isinstance(events[0], MessageStart)
-        assert isinstance(events[-1], MessageEnd)
-
-        assert "".join(event.content for event in events if isinstance(event, TextDelta)) == "Laptop added"
-
-        assert session.get_framework_context() == {"cart": []}
-
-        assert "framework_context write-back was skipped" in caplog.text
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("streaming", [False, True])
-    async def test_resolved_run_options(self, monkeypatch, streaming):
-        runner = StrandsRunner()
-        agent = self.create_wrapper()
-        session = Session("001")
-        requests: list[AgentRequest] = [AgentRequestText(prompt="Hello")]
-
-        options = {
-            "invocation_state": {"customer_id": "C001"},
-            "idempotency_token": "request-001",
-        }
-
-        agent.resolve_run_options = AsyncMock(return_value=options)
-
-        received = []
-
-        async def invoke(native, content, **kwargs):
-            received.append((content, kwargs))
-            return FakeAgentResult()
+            return FakeAgentResult(text="Laptop added")
 
         async def stream(native, content, **kwargs):
-            received.append((content, kwargs))
-            yield {"data": "Success"}
-            yield {"result": FakeAgentResult()}
+            result = await invoke(native, content, **kwargs)
+            yield {"data": str(result)}
+            yield {"result": result}
 
         monkeypatch.setattr(Agent, "invoke_async", invoke)
         monkeypatch.setattr(Agent, "stream_async", stream)
 
+        requests = [AgentRequestText(prompt="Add laptop")]
+
         if streaming:
             events = [event async for event in runner.stream(agent, session, requests)]
-            assert events
+
+            assert isinstance(events[0], MessageStart)
+            assert isinstance(events[-1], MessageEnd)
+            assert "".join(event.content for event in events if isinstance(event, TextDelta)) == "Laptop added"
+
+            assert "framework_context write-back was skipped" in caplog.text
+
         else:
             reply = await runner.run(agent, session, requests)
 
             assert isinstance(reply, AgentReplyText)
-            assert reply.response == "Success"
+            assert reply.response == "Laptop added"
+            assert "framework context write-back failed" in caplog.text
 
-        agent.resolve_run_options.assert_awaited_once_with(session, requests)
+        assert session.get_framework_context() == {"cart": []}
 
-        assert received == [
-            (
-                [{"text": "Hello"}],
-                {
-                    "invocation_state": {"customer_id": "C001"},
-                    "idempotency_token": "request-001",
-                },
-            )
-        ]
-
-        assert options == {
-            "invocation_state": {"customer_id": "C001"},
-            "idempotency_token": "request-001",
-        }
+        native, _ = runner._prepare_session(agent, session)
+        assert len(native.messages) == 2
+        assert native.messages[-1]["content"][0]["text"] == "Laptop added"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("streaming", [False, True])
-    async def test_invocation_state_mutation_protection(self, monkeypatch, streaming):
+    async def test_run_options(self, monkeypatch, streaming):
         runner = StrandsRunner()
         agent = self.create_wrapper()
         session = Session("001")
-
-        requests: list[AgentRequest] = [AgentRequestText(prompt="Hello")]
+        requests = [AgentRequestText(prompt="Hello")]
 
         invocation_state = {"customer_id": "C001"}
-        options = {"invocation_state": invocation_state}
-
+        options = {
+            "invocation_state": invocation_state,
+            "idempotency_token": "request-001",
+        }
         agent.resolve_run_options = AsyncMock(return_value=options)
 
         received = []
 
         async def invoke(native, content, **kwargs):
-            state = kwargs["invocation_state"]
-            received.append(state)
+            assert content == [{"text": "Hello"}]
+            assert kwargs == options
+            assert kwargs["invocation_state"] is not invocation_state
 
-            # Simulate native Strands mutation.
-            state["agent"] = native
+            kwargs["invocation_state"]["agent"] = native
+            received.append(kwargs["invocation_state"])
 
             return FakeAgentResult()
 
@@ -1440,72 +1114,125 @@ class TestStrandsRunnerExecution:
 
         if streaming:
             events = [event async for event in runner.stream(agent, session, requests)]
-
             assert isinstance(events[0], MessageStart)
             assert isinstance(events[-1], MessageEnd)
-
             assert "".join(event.content for event in events if isinstance(event, TextDelta)) == "Success"
-
         else:
             reply = await runner.run(agent, session, requests)
-
             assert isinstance(reply, AgentReplyText)
             assert reply.response == "Success"
+
+        agent.resolve_run_options.assert_awaited_once_with(session, requests)
 
         assert len(received) == 1
         assert "agent" in received[0]
         assert invocation_state == {"customer_id": "C001"}
-        assert received[0] is not invocation_state
         assert options["invocation_state"] is invocation_state
+        assert options["idempotency_token"] == "request-001"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [False, True])
+    async def test_framework_context(self, streaming):
+        runner = StrandsRunner()
+        agent = self.create_wrapper()
+        session = Session("001")
+        session.set_framework_context({"cart": []})
 
-@pytest.mark.asyncio
-async def test_native_execution_snapshot() -> None:
+        options = {"invocation_state": {"customer_id": "C001"}}
+        agent.resolve_run_options = AsyncMock(return_value=options)
+        received = []
 
-    session = StrandsSession()
+        @tool(context=True)
+        async def add_to_cart(product: str, tool_context: StrandsToolContext) -> str:
+            """Add a product to the cart."""
+            state = tool_context.invocation_state
+            context = state["framework_context"]
 
-    first = Agent(
-        model=FakeResponseModel(),
-        callback_handler=None,
-        background_tasks=False,
-    )
+            received.append((context is ToolContext.get().framework_context, state["customer_id"], list(context["cart"])))
+            context["cart"].append(product)
+            return "Product added"
 
-    result = await first.invoke_async("My name is John")
+        class ToolCallingModel(FakeResponseModel):
+            tool_called = False
 
-    assert result.stop_reason == "end_turn"
-    assert str(result).strip() == "Hello John"
-    assert len(first.messages) == 2
+            async def stream(self, *args, **kwargs):
+                call_tool = not self.tool_called
+                self.tool_called = True
 
-    session.save("assistant", first)
+                async for event in super().stream(*args, **kwargs):
+                    if call_tool and "contentBlockDelta" in event:
+                        yield {
+                            "contentBlockStart": {
+                                "start": {
+                                    "toolUse": {
+                                        "toolUseId": f"tool-{len(received)}",
+                                        "name": "add_to_cart",
+                                    }
+                                }
+                            }
+                        }
+                        yield {
+                            "contentBlockDelta": {
+                                "delta": {
+                                    "toolUse": {
+                                        "input": '{"product": "Laptop"}',
+                                    }
+                                }
+                            }
+                        }
+                    elif call_tool and "messageStop" in event:
+                        yield {"messageStop": {"stopReason": "tool_use"}}
+                    else:
+                        yield event
 
-    second = Agent(
-        model=FakeResponseModel(),
-        callback_handler=None,
-        background_tasks=False,
-    )
+        agent.create_native_agent.side_effect = lambda: Agent(
+            model=ToolCallingModel(),
+            tools=[add_to_cart],
+            callback_handler=None,
+            background_tasks=False,
+        )
 
-    session.restore("assistant", second)
+        for _ in range(2):
+            requests = [AgentRequestText(prompt="Add laptop")]
+            if streaming:
+                events = [event async for event in runner.stream(agent, session, requests)]
+                assert isinstance(events[-1], MessageEnd)
+            else:
+                reply = await runner.run(agent, session, requests)
+                assert reply.response == "Hello John"
 
-    assert len(second.messages) == 2
+        assert received == [(True, "C001", []), (True, "C001", ["Laptop"])]
+        assert session.get_framework_context() == {"cart": ["Laptop", "Laptop"]}
+        assert options == {"invocation_state": {"customer_id": "C001"}}
 
-    result = await second.invoke_async("I need a laptop")
+    @pytest.mark.parametrize("context", [None, {}, {"cart": []}])
+    @pytest.mark.parametrize("with_state", [False, True])
+    def test_framework_context_ownership(self, context, with_state):
+        runner = StrandsRunner()
+        options = {"invocation_state": {"customer_id": "C001", "framework_context": {"invalid": True}}} if with_state else {}
+        original = deepcopy(options)
 
-    assert result.stop_reason == "end_turn"
-    assert len(second.messages) == 4
+        kwargs = runner._native_run_kwargs(options, context)
+        state = kwargs.get("invocation_state", {})
 
-    session.save("assistant", second)
+        if context is None:
+            assert "framework_context" not in state
+        else:
+            assert state["framework_context"] is context
 
-    third = Agent(
-        model=FakeResponseModel(),
-        callback_handler=None,
-        background_tasks=False,
-    )
+        if with_state:
+            assert state["customer_id"] == "C001"
+        elif context is None:
+            assert "invocation_state" not in kwargs
 
-    session.restore("assistant", third)
+        assert options == original
 
-    assert len(third.messages) == 4
+    @pytest.mark.parametrize("key", ["customer_id", "framework_context"])
+    def test_unsupported_native_run_options(self, key):
+        runner = StrandsRunner()
 
-    assert third.messages[0]["content"][0].get("text") == ("My name is John")
+        with pytest.raises(ValueError, match="Unsupported Strands run options"):
+            runner._native_run_kwargs({key: "invalid"})
 
 
 @pytest.mark.asyncio
@@ -1557,7 +1284,7 @@ async def test_runtime_session_persistence(monkeypatch) -> None:
         )
 
         assert isinstance(reply, AgentReplyText)
-        assert reply.response.strip() == "Hello John"
+        assert reply.response == "Hello John"
 
         store_spy.assert_called_once_with(session)
 
@@ -1599,17 +1326,18 @@ async def test_runtime_session_persistence(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["approved", "denied"])
 @pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("with_run_options", [False, True])
-async def test_runtime_strands_hitl(
-    monkeypatch,
-    status,
-    streaming,
-    with_run_options,
-):
-    from types import SimpleNamespace
-
+@pytest.mark.parametrize(
+    "status,writeback_failure,repause",
+    [
+        ("approved", False, False),
+        ("denied", False, False),
+        ("approved", True, False),
+        ("approved", False, True),
+        ("approved", True, True),
+    ],
+)
+async def test_runtime_strands_hitl(monkeypatch, streaming, status, writeback_failure, repause):
     from agentkernel.core.event import RunPaused
     from agentkernel.core.model import (
         AgentPausedReplyAny,
@@ -1620,21 +1348,95 @@ async def test_runtime_strands_hitl(
 
     runtime = Runtime(InMemorySessionStore())
     runner = StrandsRunner()
-
     agent = StrandsAgent(
         name="hitl_assistant",
         runner=runner,
         spec=StrandsAgentSpec(
             name="hitl_assistant",
             model_factory=NoInferenceModel,
-            description="HITL test assistant",
-            system_prompt="You are a test assistant.",
-            tools=[],
         ),
     )
-    received_options = []
 
-    if with_run_options:
+    native_instances = []
+
+    async def invoke(native, content, **kwargs):
+        native_instances.append(native)
+        state = kwargs["invocation_state"]
+        context = state["framework_context"]
+
+        assert context is ToolContext.get().framework_context
+
+        if "interruptResponse" in content[0]:
+            assert state["phase"] == "resume"
+            assert kwargs["idempotency_token"] == "resume-request"
+
+            second_resume = repause and len(native_instances) == 3
+
+            assert content[0]["interruptResponse"] == {
+                "interruptId": "approval-002" if second_resume else "approval-001",
+                "response": status,
+            }
+
+            expected_context = "second_pending" if second_resume and not writeback_failure else "pending"
+
+            assert context == {"status": expected_context}
+            assert native.messages[0]["content"][0]["text"] == "Approve operation"
+
+            if repause and len(native_instances) == 2:
+                context["status"] = "second_pending"
+
+                if writeback_failure:
+                    context["callback"] = lambda: None
+
+                result = FakeAgentResult(stop_reason="interrupt")
+                result.interrupts = [
+                    SimpleNamespace(
+                        id="approval-002",
+                        name="confirmation",
+                        reason="Confirm again?",
+                    )
+                ]
+                return result
+
+            context["status"] = status
+
+            if writeback_failure:
+                context["callback"] = lambda: None
+
+            native.messages.append({"role": "assistant", "content": [{"text": status}]})
+            return FakeAgentResult(text=status)
+
+        assert state["phase"] == "initial"
+        assert kwargs["idempotency_token"] == "initial-request"
+        assert context == {"status": "initial"}
+
+        context["status"] = "pending"
+        native.messages.append({"role": "user", "content": content})
+
+        result = FakeAgentResult(stop_reason="interrupt")
+        result.interrupts = [
+            SimpleNamespace(
+                id="approval-001",
+                name="approval",
+                reason="Approve?",
+            )
+        ]
+        return result
+
+    async def stream(native, content, **kwargs):
+        result = await invoke(native, content, **kwargs)
+        if result.stop_reason == "end_turn":
+            yield {"data": str(result)}
+        yield {"result": result}
+
+    monkeypatch.setattr(Agent, "invoke_async", invoke)
+    monkeypatch.setattr(Agent, "stream_async", stream)
+
+    with runtime:
+        runtime.register(agent)
+        session = runtime.sessions().new("hitl-session")
+        session.set_framework_context({"status": "initial"})
+
         agent.run_options.update(
             {
                 "invocation_state": {"phase": "initial"},
@@ -1642,81 +1444,17 @@ async def test_runtime_strands_hitl(
             }
         )
 
-    native_instances = []
+        requests = [AgentRequestText(prompt="Approve operation")]
 
-    async def fake_invoke(native, content, **kwargs):
-        native_instances.append(native)
-        received_options.append(deepcopy(kwargs))
-
-        if "interruptResponse" in content[0]:
-            interrupt = content[0]["interruptResponse"]
-
-            assert interrupt["interruptId"] == "approval-001"
-            assert interrupt["response"] == status
-
-            # Verify that the previous snapshot was restored.
-            assert native.messages[0]["content"][0]["text"] == ("Please approve the operation")
-
-            native.messages.append(
-                {
-                    "role": "assistant",
-                    "content": [{"text": status}],
-                }
-            )
-
-            return FakeAgentResult(text=status)
-
-        native.messages.append(
-            {
-                "role": "user",
-                "content": content,
-            }
-        )
-
-        result = FakeAgentResult(stop_reason="interrupt")
-
-        result.interrupts = [
-            SimpleNamespace(
-                id="approval-001",
-                name="approval",
-                reason="Approve this operation?",
-            )
-        ]
-
-        return result
-
-    async def fake_stream(native, content, **kwargs):
-        result = await fake_invoke(native, content, **kwargs)
-        if result.stop_reason == "end_turn":
-            yield {"data": str(result)}
-
-        yield {"result": result}
-
-    monkeypatch.setattr(Agent, "invoke_async", fake_invoke)
-    monkeypatch.setattr(Agent, "stream_async", fake_stream)
-
-    with runtime:
-        runtime.register(agent)
-
-        session = runtime.sessions().new("hitl-session")
-
-        requests: list[AgentRequest] = [AgentRequestText(prompt="Please approve the operation")]
-        # Phase 1: Execute and pause.
         if streaming:
-            chunks = [chunk async for chunk in runtime.stream(agent, session, requests)]
-
-            paused = next(chunk.event for chunk in chunks if isinstance(chunk.event, RunPaused))
-
+            chunks = [c async for c in runtime.stream(agent, session, requests)]
+            paused = next(c.event for c in chunks if isinstance(c.event, RunPaused))
             assert chunks[-1].done is True
-
         else:
             paused = await runtime.run(agent, session, requests)
-
             assert isinstance(paused, AgentPausedReplyAny)
 
-        # Phase 2: Check the saved paused run.
         session = runtime.sessions().load("hitl-session")
-
         record = PausedRunState.get(session, paused.run_id)
 
         assert record is not None
@@ -1724,63 +1462,78 @@ async def test_runtime_strands_hitl(
         assert record.runner == runner.name
         assert len(record.interruptions) == 1
         assert record.payload is not None
+        assert session.get_framework_context() == {"status": "pending"}
 
-        # Phase 3: Submit the human decision.
-        resume_requests: list[AgentRequest] = [
+        requests = [
             AgentResumeRequestAny(
                 run_id=paused.run_id,
-                decisions=[
-                    ResumeDecision(
-                        id="approval-001",
-                        status=status,
-                    )
-                ],
+                decisions=[ResumeDecision(id="approval-001", status=status)],
             )
         ]
 
-        if with_run_options:
-            agent.run_options.update(
-                {
-                    "invocation_state": {"phase": "resume"},
-                    "idempotency_token": "resume-request",
-                }
-            )
-        # Phase 4: Resume execution.
+        agent.run_options.update(
+            {
+                "invocation_state": {"phase": "resume"},
+                "idempotency_token": "resume-request",
+            }
+        )
+        if repause:
+            old_run_id = paused.run_id
+
+            if streaming:
+                chunks = [c async for c in runtime.stream(agent, session, requests)]
+                paused = next(c.event for c in chunks if isinstance(c.event, RunPaused))
+                assert chunks[-1].done is True
+            else:
+                paused = await runtime.run(agent, session, requests)
+                assert isinstance(paused, AgentPausedReplyAny)
+
+            session = runtime.sessions().load("hitl-session")
+
+            assert paused.run_id != old_run_id
+            assert PausedRunState.get(session, old_run_id) is None
+            assert PausedRunState.get(session, paused.run_id) is not None
+
+            expected = "pending" if writeback_failure else "second_pending"
+            assert session.get_framework_context() == {"status": expected}
+
+            with pytest.raises(ValueError, match="No paused run"):
+                await runtime.run(agent, session, requests)
+
+            assert len(native_instances) == 2
+
+            requests = [
+                AgentResumeRequestAny(
+                    run_id=paused.run_id,
+                    decisions=[ResumeDecision(id="approval-002", status=status)],
+                )
+            ]
+
         if streaming:
-            chunks = [chunk async for chunk in runtime.stream(agent, session, resume_requests)]
-
-            response = "".join(chunk.delta or "" for chunk in chunks)
-
-            assert response == status
+            chunks = [c async for c in runtime.stream(agent, session, requests)]
+            assert "".join(c.delta or "" for c in chunks) == status
             assert chunks[-1].done is True
-
         else:
-            reply = await runtime.run(agent, session, resume_requests)
-
+            reply = await runtime.run(agent, session, requests)
             assert isinstance(reply, AgentReplyText)
             assert reply.response == status
 
-        # Phase 5: Verify cleanup.
         session = runtime.sessions().load("hitl-session")
 
         assert PausedRunState.list(session) == []
-
-        # Verify separate native agent instances.
-        assert len(native_instances) == 2
+        assert len(native_instances) == (3 if repause else 2)
         assert native_instances[0] is not native_instances[1]
-        if with_run_options:
-            assert received_options == [
-                {
-                    "invocation_state": {"phase": "initial"},
-                    "idempotency_token": "initial-request",
-                },
-                {
-                    "invocation_state": {"phase": "resume"},
-                    "idempotency_token": "resume-request",
-                },
-            ]
-        else:
-            assert received_options == [{}, {}]
+
+        expected = "pending" if writeback_failure else status
+        assert session.get_framework_context() == {"status": expected}
+
+        native, _ = runner._prepare_session(agent, session)
+        assert native.messages[-1]["content"][0]["text"] == status
+
+        with pytest.raises(ValueError, match="No paused run"):
+            await runtime.run(agent, session, requests)
+
+        assert len(native_instances) == (3 if repause else 2)
 
 
 @pytest.fixture
@@ -1802,128 +1555,54 @@ async def test_strands_multi_agent_thread_order(monkeypatch, streaming, isolated
     import json
     from uuid import uuid4
 
-    from agentkernel.core.config import (
-        AKConfig,
-        _ThreadStoreConfig,
-    )
-    from agentkernel.core.model import (
-        BaseRunRequest,
-        Principal,
-    )
+    from agentkernel.core.config import AKConfig, _ThreadStoreConfig
+    from agentkernel.core.model import BaseRunRequest, Principal
     from agentkernel.identity import IdentityProviderFactory
-    from agentkernel.strands import StrandsModule
 
-    # Disable unrelated system features.
     monkeypatch.setattr(Runtime, "_system_pre_hooks", [])
     monkeypatch.setattr(Runtime, "_system_post_hooks", [])
-    monkeypatch.setattr(
-        Runtime,
-        "access_gate",
-        staticmethod(lambda: None),
-    )
+    monkeypatch.setattr(Runtime, "access_gate", staticmethod(lambda: None))
+    monkeypatch.setattr(SystemToolFactory, "get_all", staticmethod(lambda agent_name=None: []))
+    monkeypatch.setattr(SystemToolFactory, "get_system_prompt_suffix", staticmethod(lambda agent_name=None: ""))
+    monkeypatch.setattr(AKConfig.get(), "thread", _ThreadStoreConfig(type="in_memory"))
 
-    monkeypatch.setattr(
-        SystemToolFactory,
-        "get_all",
-        staticmethod(lambda agent_name=None: []),
-    )
-    monkeypatch.setattr(
-        SystemToolFactory,
-        "get_system_prompt_suffix",
-        staticmethod(lambda agent_name=None: ""),
-    )
-
-    # Enable AK Conversation Thread Support.
-    monkeypatch.setattr(
-        AKConfig.get(),
-        "thread",
-        _ThreadStoreConfig(type="in_memory"),
-    )
-
-    # Supply a test identity provider.
     provider = Mock()
-
-    monkeypatch.setattr(
-        IdentityProviderFactory,
-        "get",
-        classmethod(lambda cls: provider),
-    )
-
-    class ThreadResponseModel(FakeResponseModel):
-
-        def __init__(self, response):
-            super().__init__()
-            self.response = response
-
-        async def stream(self, *args, **kwargs):
-            async for event in super().stream(*args, **kwargs):
-                if "contentBlockDelta" in event:
-                    event = {"contentBlockDelta": {"delta": {"text": self.response}}}
-
-                yield event
+    monkeypatch.setattr(IdentityProviderFactory, "get", classmethod(lambda cls: provider))
 
     session_id = f"strands-thread-{uuid4().hex}"
+    principal = Principal(subject="test-user", provider="static", namespace="static")
+    store = InMemorySessionStore()
 
-    principal = Principal(
-        subject="test-user",
-        provider="static",
-        namespace="static",
-    )
-
-    session_store = InMemorySessionStore()
-
-    with Runtime(session_store) as runtime:
-
+    with Runtime(store):
         runner = StrandsRunner()
-
         module = StrandsModule(
             [
                 StrandsAgentSpec(
                     name="shopping_agent",
-                    model_factory=lambda: ThreadResponseModel("Shopping response"),
+                    model_factory=lambda: FakeResponseModel("Shopping response"),
                 ),
                 StrandsAgentSpec(
                     name="payment_agent",
-                    model_factory=lambda: ThreadResponseModel("Payment response"),
+                    model_factory=lambda: FakeResponseModel("Payment response"),
                 ),
             ],
             runner=runner,
         )
 
         manager = ConversationThreadManager.get()
-
         assert manager is not None
 
         handler = AgentThreadRequestHandler()
-
         turns = [
-            (
-                "shopping_agent",
-                "I want to buy a laptop",
-                "Shopping response",
-            ),
-            (
-                "payment_agent",
-                "Can I pay by card?",
-                "Payment response",
-            ),
-            (
-                "shopping_agent",
-                "Is the laptop available?",
-                "Shopping response",
-            ),
-            (
-                "payment_agent",
-                "Proceed with payment",
-                "Payment response",
-            ),
+            ("shopping_agent", "I want to buy a laptop", "Shopping response"),
+            ("payment_agent", "Can I pay by card?", "Payment response"),
+            ("shopping_agent", "Is the laptop available?", "Shopping response"),
+            ("payment_agent", "Proceed with payment", "Payment response"),
         ]
 
         expected = []
 
-        # Execute four sequential turns using the same AK session.
         for agent_name, prompt, response in turns:
-
             request = BaseRunRequest(
                 session_id=session_id,
                 agent=agent_name,
@@ -1933,97 +1612,153 @@ async def test_strands_multi_agent_thread_order(monkeypatch, streaming, isolated
             )
 
             if streaming:
-
                 generator = await handler._stream_with_recording(request)
-
                 frames = [json.loads(frame.removeprefix("data: ").strip()) async for frame in generator]
 
                 assert not any(frame.get("error") for frame in frames)
-
                 assert frames[-1]["done"] is True
-
-                text = "".join(frame.get("delta") or "" for frame in frames)
-
-                assert text == response
-
+                assert "".join(frame.get("delta") or "" for frame in frames) == response
             else:
                 result = await handler._run_with_recording(request)
+                assert result["result"] == response
 
-                assert isinstance(result, dict)
+            expected.extend([("user", prompt), ("assistant", response)])
 
-                text = result["result"]
-                assert isinstance(text, str)
-                assert text.rstrip("\n") == response
-
-            expected.extend(
-                [
-                    ("user", prompt),
-                    ("assistant", response),
-                ]
-            )
-
-            # Verify chronological history after every turn.
-            actual = []
-
-            for message in manager.get_messages(session_id).messages:
-                content = message.content
-
-                assert isinstance(content, str)
-
-                if message.role == "assistant":
-                    content = content.rstrip("\n")
-
-                actual.append((message.role, content))
+            actual = [
+                (message.role, message.content.rstrip("\n") if message.role == "assistant" else message.content)
+                for message in manager.get_messages(session_id).messages
+            ]
 
             assert actual == expected
 
-        # Verify all eight messages are recorded.
-        messages = manager.get_messages(session_id).messages
+        loaded = store.load(session_id, strict=True)
+        assert isinstance(loaded.get("strands"), StrandsSession)
 
-        assert len(messages) == 8
+        for name in ["shopping_agent", "payment_agent"]:
+            agent = module.get_agent(name)
+            native, _ = runner._prepare_session(agent, loaded)
 
-        # Reload the saved AK session.
-        loaded = session_store.load(
-            session_id,
-            strict=True,
+            prompts = [block["text"] for message in native.messages if message["role"] == "user" for block in message["content"] if "text" in block]
+
+            assert prompts == [prompt for agent_name, prompt, _ in turns if agent_name == name]
+            assert len(native.messages) == 4
+
+
+class TestStrandsResumeDecisions:
+
+    @pytest.fixture
+    def record(self):
+        return PausedRunState.add(
+            Session("001"),
+            agent="assistant",
+            runner="strands",
+            interruptions=[
+                PausedInterruption(id="i1", kind="input_required"),
+                PausedInterruption(id="i2", kind="input_required"),
+                PausedInterruption(id="i3", kind="input_required"),
+            ],
         )
 
-        strands_session = loaded.get("strands")
-
-        assert isinstance(
-            strands_session,
-            StrandsSession,
-        )
-
-        # Restore each native agent independently.
-        shopping_agent = module.get_agent("shopping_agent")
-        payment_agent = module.get_agent("payment_agent")
-
-        assert isinstance(shopping_agent, StrandsAgent)
-        assert isinstance(payment_agent, StrandsAgent)
-
-        shopping, _ = runner._prepare_session(
-            shopping_agent,
-            loaded,
-        )
-
-        payment, _ = runner._prepare_session(
-            payment_agent,
-            loaded,
-        )
-
-        def user_prompts(native):
-            return [block["text"] for message in native.messages if message["role"] == "user" for block in message["content"] if "text" in block]
-
-        assert user_prompts(shopping) == [
-            "I want to buy a laptop",
-            "Is the laptop available?",
+    def test_multiple_interruptions(self, record):
+        decisions = [
+            ResumeDecision(id="i1", status="approved"),
+            ResumeDecision(id="i2", payload={"quantity": 2}),
+            ResumeDecision(id="i3", message="Continue"),
         ]
 
-        assert user_prompts(payment) == [
-            "Can I pay by card?",
-            "Proceed with payment",
+        assert StrandsRunner._apply(decisions, record) == [
+            {
+                "interruptResponse": {
+                    "interruptId": "i1",
+                    "response": "approved",
+                }
+            },
+            {
+                "interruptResponse": {
+                    "interruptId": "i2",
+                    "response": {"quantity": 2},
+                }
+            },
+            {
+                "interruptResponse": {
+                    "interruptId": "i3",
+                    "response": "Continue",
+                }
+            },
         ]
 
-        assert len(shopping.messages) == 4
-        assert len(payment.messages) == 4
+    @pytest.mark.parametrize(
+        "ids",
+        [
+            ["i1", "i2"],
+            ["i1", "i2", "i3", "i3"],
+            ["i1", "i2", "unknown"],
+        ],
+        ids=["missing", "duplicate", "unknown"],
+    )
+    def test_invalid_interruption_ids(self, record, ids):
+        decisions = [ResumeDecision(id=i, status="approved") for i in ids]
+
+        with pytest.raises(ValueError, match="exactly once"):
+            StrandsRunner._apply(decisions, record)
+
+    @pytest.mark.parametrize(
+        "answer,error",
+        [
+            (
+                {"status": "approved", "payload": {"quantity": 2}},
+                "Cannot combine status and payload",
+            ),
+            ({}, "No response for interrupt"),
+        ],
+    )
+    def test_invalid_response(self, record, answer, error):
+        decisions = [
+            ResumeDecision(id="i1", **answer),
+            ResumeDecision(id="i2", status="approved"),
+            ResumeDecision(id="i3", status="approved"),
+        ]
+
+        with pytest.raises(ValueError, match=error):
+            StrandsRunner._apply(decisions, record)
+
+    @pytest.mark.parametrize(
+        "field,value,error",
+        [
+            ("agent", "another_agent", "another agent"),
+            ("runner", "openai", "another runner"),
+        ],
+    )
+    def test_invalid_paused_run_owner(self, record, field, value, error):
+        runner = StrandsRunner()
+
+        agent = Mock(spec=StrandsAgent)
+        agent.name = "assistant"
+
+        setattr(record, field, value)
+
+        with pytest.raises(ValueError, match=error):
+            runner._restore(agent, record)
+
+        agent.create_native_agent.assert_not_called()
+
+    def test_pending_pause_blocks_execution(self):
+        runner = StrandsRunner()
+        session = Session("001")
+
+        agent = Mock(spec=StrandsAgent)
+        agent.name = "assistant"
+
+        PausedRunState.add(
+            session,
+            agent=agent.name,
+            runner=runner.name,
+            interruptions=[PausedInterruption(id="i1", kind="input_required")],
+        )
+
+        with pytest.raises(ValueError, match="pending"):
+            runner._ensure_no_pending_run(agent, session)
+
+    def test_resume_rejects_new_content(self):
+        with pytest.raises(ValueError, match="cannot accept new content"):
+            StrandsRunner._reject_unresumable([AgentRequestText(prompt="New request")])

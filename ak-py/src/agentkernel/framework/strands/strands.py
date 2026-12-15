@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -44,6 +44,14 @@ from ...core.paused_run import (
 from ...core.util.error_util import user_facing_error_message
 
 FRAMEWORK = "strands"
+
+_SUPPORTED_RUN_OPTIONS = {
+    "invocation_state",
+    "idempotency_token",
+    "limits",
+    "cancel_signal",
+    "invocation_context",
+}
 
 _log = logging.getLogger("ak.strands.runner")
 
@@ -220,9 +228,12 @@ class StrandsRunner(BaseRunner):
     def _paused_reply(
         self,
         agent: StrandsAgent,
-        session: Session,
+        session: Session | None,
         native_agent: Agent,
         result: Any,
+        incoming: dict[str, Any] | None,
+        produced: dict[str, Any] | None,
+        previous_record: PausedRun | None = None,
     ) -> AgentPausedReplyAny:
         """
         Capture an interrupted Strands execution and
@@ -254,7 +265,16 @@ class StrandsRunner(BaseRunner):
             interruptions=interruptions,
             payload=deepcopy(snapshot.to_dict()),
         )
+        if previous_record is not None:
+            PausedRunState.clear(session, previous_record.id)
 
+        try:
+            self._store_framework_context(session, incoming, produced)
+        except Exception:
+            _log.exception(
+                "Session '%s': framework context write-back failed " "while saving a paused Strands run",
+                session.id,
+            )
         return AgentPausedReplyAny(
             run_id=record.id,
             session_id=session.id,
@@ -338,7 +358,7 @@ class StrandsRunner(BaseRunner):
     def _ensure_no_pending_run(
         self,
         agent: StrandsAgent,
-        session: Session,
+        session: Session | None,
     ) -> None:
         """Prevent new execution while the agent has a pending pause."""
 
@@ -363,6 +383,13 @@ class StrandsRunner(BaseRunner):
 
         kwargs = self._native_kwargs(options)
 
+        unsupported = kwargs.keys() - _SUPPORTED_RUN_OPTIONS
+
+        if unsupported:
+            raise ValueError(
+                f"Unsupported Strands run options: {', '.join(sorted(unsupported))}. " "Pass custom application data through invocation_state."
+            )
+
         invocation_state = kwargs.get("invocation_state")
 
         if invocation_state is not None:
@@ -371,6 +398,9 @@ class StrandsRunner(BaseRunner):
 
             # Strands mutates invocation_state during execution.
             invocation_state = dict(invocation_state)
+
+            # Framework context is owned by Agent Kernel.
+            invocation_state.pop("framework_context", None)
 
         if framework_context is not None:
             if invocation_state is None:
@@ -435,20 +465,14 @@ class StrandsRunner(BaseRunner):
                 **kwargs,
             )
 
-            # Handle interrupted execution.
             if result.stop_reason == "interrupt":
-
-                self._store_framework_context(
-                    session,
-                    incoming,
-                    produced,
-                )
-
                 return self._paused_reply(
                     agent,
                     session,
                     native_agent,
                     result,
+                    incoming,
+                    produced,
                 )
 
             # Validate completed execution.
@@ -465,14 +489,16 @@ class StrandsRunner(BaseRunner):
             )
 
             # Persist framework context separately.
-            self._store_framework_context(
-                session,
-                incoming,
-                produced,
-            )
+            try:
+                self._store_framework_context(session, incoming, produced)
+            except Exception:
+                _log.exception(
+                    "Session '%s': framework context write-back failed",
+                    session.id if session is not None else None,
+                )
 
             return AgentReplyText(
-                response=str(result),
+                response=str(result).rstrip("\n"),
                 prompt=prompt,
             )
 
@@ -547,26 +573,15 @@ class StrandsRunner(BaseRunner):
             )
             # Execution may require another human decision.
             if result.stop_reason == "interrupt":
-
-                self._store_framework_context(
-                    session,
-                    incoming,
-                    produced,
-                )
-
-                paused = self._paused_reply(
+                return self._paused_reply(
                     agent,
                     session,
                     native_agent,
                     result,
+                    incoming,
+                    produced,
+                    previous_record=record,
                 )
-
-                PausedRunState.clear(
-                    session,
-                    record.id,
-                )
-
-                return paused
 
             # Validate completed execution.
             if result.stop_reason not in (
@@ -582,21 +597,24 @@ class StrandsRunner(BaseRunner):
                 native_agent,
             )
 
-            # Save framework context changes.
-            self._store_framework_context(
-                session,
-                incoming,
-                produced,
-            )
-
-            # Remove the completed paused run.
+            # Clear the completed pause before context write-back
+            # to prevent replay if context persistence fails.
             PausedRunState.clear(
                 session,
                 record.id,
             )
 
+            # Save framework context changes.
+            try:
+                self._store_framework_context(session, incoming, produced)
+            except Exception:
+                _log.exception(
+                    "Session '%s': framework context write-back failed",
+                    session.id if session is not None else None,
+                )
+
             return AgentReplyText(
-                response=str(result),
+                response=str(result).rstrip("\n"),
             )
 
         except Exception as e:
@@ -756,27 +774,16 @@ class StrandsRunner(BaseRunner):
             if result is None:
                 raise RuntimeError("Strands stream ended without a result")
 
-            # Handle interrupted execution.
             if result.stop_reason == "interrupt":
-
-                try:
-                    self._store_framework_context(
-                        session,
-                        incoming,
-                        produced,
-                    )
-                except Exception as e:
-                    self._log_framework_context_stream_failure(session, e)
-
                 paused = self._paused_reply(
                     agent,
                     session,
                     native_agent,
                     result,
+                    incoming,
+                    produced,
+                    previous_record=record,
                 )
-
-                if record is not None:
-                    PausedRunState.clear(session, record.id)
 
                 if message_id is not None:
                     yield MessageEnd(message_id=message_id)
@@ -837,6 +844,17 @@ class StrandsAgent(BaseAgent):
         "structured_output_prompt": "Structured output support is not implemented yet",
     }
 
+    def validate_run_options(self, options: Mapping[str, Any]) -> None:
+        """Reject reserved and unsupported Strands run options."""
+        super().validate_run_options(options)
+
+        unsupported = set(options) - _SUPPORTED_RUN_OPTIONS
+
+        if unsupported:
+            raise ValueError(
+                f"Unsupported Strands run options: {', '.join(sorted(unsupported))}. " "Pass custom application data through invocation_state."
+            )
+
     def __init__(
         self,
         name: str,
@@ -890,8 +908,8 @@ class StrandsAgent(BaseAgent):
         )
 
     def get_description(self) -> str:
-        """Return the description or system prompt."""
-        return self.agent.description or self.agent.system_prompt or ""
+        """Return the agent description."""
+        return self.agent.description
 
     def override_system_prompt(self, prompt: str) -> None:
         """Append additional system instructions."""

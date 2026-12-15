@@ -14,3 +14,9 @@ from .strands import (
     StrandsModule,
     StrandsToolBuilder,
 )
+
+__all__ = [
+    "StrandsAgentSpec",
+    "StrandsModule",
+    "StrandsToolBuilder",
+]
