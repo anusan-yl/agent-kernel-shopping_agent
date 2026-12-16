@@ -49,8 +49,6 @@ FRAMEWORK = "strands"
 _SUPPORTED_RUN_OPTIONS = {
     "invocation_state",
     "idempotency_token",
-    "limits",
-    "cancel_signal",
     "invocation_context",
     "structured_output_model",
     "structured_output_prompt",
@@ -260,16 +258,20 @@ class StrandsRunner(BaseRunner):
         ]
 
         snapshot = native_agent.take_snapshot(preset="session")
+        payload = deepcopy(snapshot.to_dict())
+
+        # Partial resume can return interruptions with their original IDs.
+        # Clear only the superseded run to preserve other agents' pauses.
+        if previous_record is not None:
+            PausedRunState.clear(session, previous_record.id)
 
         record = PausedRunState.add(
             session,
             agent=agent.name,
             runner=self.name,
             interruptions=interruptions,
-            payload=deepcopy(snapshot.to_dict()),
+            payload=payload,
         )
-        if previous_record is not None:
-            PausedRunState.clear(session, previous_record.id)
 
         try:
             self._store_framework_context(session, incoming, produced)
@@ -316,19 +318,11 @@ class StrandsRunner(BaseRunner):
     @staticmethod
     def _apply(
         decisions: list[ResumeDecision],
-        record: PausedRun,
     ) -> list[InterruptResponseContent]:
         """
         Convert Agent Kernel resume decisions into
         native Strands interrupt responses.
         """
-
-        expected = {item.id for item in record.interruptions}
-
-        received = [decision.id for decision in decisions]
-
-        if set(received) != expected or len(received) != len(set(received)):
-            raise ValueError("Decisions must answer every pending " "interruption exactly once")
 
         content: list[InterruptResponseContent] = []
 
@@ -422,7 +416,7 @@ class StrandsRunner(BaseRunner):
         if result.stop_reason in ("end_turn", "stop_sequence"):
             return
 
-        if result.stop_reason == "tool_use" and getattr(result, "structured_output", None) is not None:
+        if result.stop_reason == "tool_use" and result.structured_output is not None:
             return
 
         raise RuntimeError(f"Strands execution stopped: {result.stop_reason}")
@@ -509,7 +503,7 @@ class StrandsRunner(BaseRunner):
                 )
 
             structured = AgentReplyAny.from_output(
-                getattr(result, "structured_output", None),
+                result.structured_output,
                 prompt,
             )
 
@@ -552,7 +546,7 @@ class StrandsRunner(BaseRunner):
         self._reject_unresumable(requests)
 
         # Validate and convert human decisions.
-        content = self._apply(decisions, record)
+        content = self._apply(decisions)
 
         # Restore the interrupted native agent.
         native_agent = self._restore(agent, record)
@@ -629,7 +623,7 @@ class StrandsRunner(BaseRunner):
                 )
 
             structured = AgentReplyAny.from_output(
-                getattr(result, "structured_output", None),
+                result.structured_output,
             )
 
             if structured is not None:
@@ -699,7 +693,7 @@ class StrandsRunner(BaseRunner):
 
         self._reject_unresumable(requests)
 
-        content = self._apply(decisions, record)
+        content = self._apply(decisions)
 
         native_agent = self._restore(agent, record)
 
@@ -843,7 +837,7 @@ class StrandsRunner(BaseRunner):
                 yield MessageEnd(message_id=message_id)
 
             structured = AgentReplyAny.from_output(
-                getattr(result, "structured_output", None),
+                result.structured_output,
             )
 
             if structured is not None:
@@ -945,7 +939,7 @@ class StrandsAgent(BaseAgent):
 
     def get_description(self) -> str:
         """Return the agent description."""
-        return self.agent.description
+        return self._native_description()
 
     def override_system_prompt(self, prompt: str) -> None:
         """Append additional system instructions."""

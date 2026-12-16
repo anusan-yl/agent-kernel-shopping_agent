@@ -15,9 +15,9 @@ from strands.models.model import Model
 from strands.types.content import ContentBlock
 from strands.types.tools import ToolContext as StrandsToolContext
 
-from agentkernel.core import Runtime, Session, ToolContext
+from agentkernel.core import Runtime, Session, ToolContext, session
 from agentkernel.core.builder import SessionStoreBuilder
-from agentkernel.core.event import MessageEnd, MessageStart, PausedInterruption, TextDelta
+from agentkernel.core.event import MessageEnd, MessageStart, PausedInterruption, RunPaused, TextDelta
 from agentkernel.core.model import AgentPausedReplyAny, AgentReplyAny, AgentReplyText, AgentRequest, AgentRequestText, ResumeDecision
 from agentkernel.core.paused_run import PausedRunState
 from agentkernel.core.session.in_memory import InMemorySessionStore
@@ -1540,6 +1540,270 @@ class TestStrandsRunnerExecution:
 
         assert len(native.messages) > 0
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [False, True])
+    @pytest.mark.parametrize("other_agent_paused", [False, True])
+    async def test_native_partial_resume(self, streaming, other_agent_paused):
+        runner = StrandsRunner()
+        agent = self.create_wrapper()
+        session = Session("001")
+        executed = []
+
+        @tool(context=True)
+        async def approve_product(
+            product: str,
+            tool_context: StrandsToolContext,
+        ) -> str:
+            """Request approval for a product."""
+            response = tool_context.interrupt(
+                "approval",
+                reason=product,
+            )
+
+            if response == "approved":
+                executed.append(product)
+
+            return response
+
+        class PartialResumeModel(NoInferenceModel):
+
+            def __init__(self, prefix=""):
+                super().__init__()
+                self.prefix = prefix
+
+            async def stream(self, messages, *args, **kwargs):
+                yield {"messageStart": {"role": "assistant"}}
+
+                if any("toolResult" in block for block in messages[-1]["content"]):
+                    yield {"contentBlockDelta": {"delta": {"text": "Completed"}}}
+                    yield {"contentBlockStop": {}}
+                    stop_reason = "end_turn"
+
+                else:
+                    for product in ["Laptop", "Phone"]:
+                        yield {
+                            "contentBlockStart": {
+                                "start": {
+                                    "toolUse": {
+                                        "toolUseId": f"{self.prefix}{product}",
+                                        "name": "approve_product",
+                                    }
+                                }
+                            }
+                        }
+
+                        yield {"contentBlockDelta": {"delta": {"toolUse": {"input": f'{{"product": "{product}"}}'}}}}
+
+                        yield {"contentBlockStop": {}}
+
+                    stop_reason = "tool_use"
+
+                yield {"messageStop": {"stopReason": stop_reason}}
+
+                yield {
+                    "metadata": {
+                        "usage": {
+                            "inputTokens": 10,
+                            "outputTokens": 10,
+                            "totalTokens": 20,
+                        },
+                        "metrics": {"latencyMs": 1},
+                    }
+                }
+
+        agent.create_native_agent.side_effect = lambda: Agent(
+            model=PartialResumeModel(),
+            tools=[approve_product],
+            callback_handler=None,
+            session_manager=None,
+            background_tasks=False,
+        )
+
+        requests = [AgentRequestText(prompt="Approve both products")]
+
+        if streaming:
+            events = [event async for event in runner.stream(agent, session, requests)]
+            paused = events[-1]
+            assert isinstance(paused, RunPaused)
+        else:
+            paused = await runner.run(agent, session, requests)
+            assert isinstance(paused, AgentPausedReplyAny)
+
+        assert len(paused.interruptions) == 2
+        assert executed == []
+
+        record = PausedRunState.get(session, paused.run_id)
+        assert record is not None
+
+        other_record = None
+
+        if other_agent_paused:
+            other_agent = self.create_wrapper()
+            other_agent.name = "other_assistant"
+
+            other_agent.create_native_agent.side_effect = lambda: Agent(
+                model=PartialResumeModel(prefix="other-"),
+                tools=[approve_product],
+                callback_handler=None,
+                session_manager=None,
+                background_tasks=False,
+            )
+
+            other_paused = await runner.run(other_agent, session, requests)
+            assert isinstance(other_paused, AgentPausedReplyAny)
+            assert len(other_paused.interruptions) == 2
+
+            other_record = PausedRunState.get(session, other_paused.run_id)
+            assert other_record is not None
+            other_record = deepcopy(other_record)
+
+            assert len(PausedRunState.list(session)) == 2
+            assert executed == []
+
+        first, second = paused.interruptions
+        decisions = [ResumeDecision(id=first.id, status="approved")]
+
+        if streaming:
+            events = [event async for event in runner.resume_stream(agent, session, [], decisions, record)]
+            partial = events[-1]
+            assert isinstance(partial, RunPaused)
+        else:
+            partial = await runner.resume(agent, session, [], decisions, record)
+            assert isinstance(partial, AgentPausedReplyAny)
+
+        assert len(partial.interruptions) == 1
+        assert partial.interruptions[0].id == second.id
+        assert len(executed) == 1
+
+        assert PausedRunState.get(session, record.id) is None
+
+        if other_record is not None:
+            assert PausedRunState.get(session, other_record.id) == other_record
+
+        remaining = PausedRunState.get(session, partial.run_id)
+        assert remaining is not None
+
+        decisions = [ResumeDecision(id=second.id, status="approved")]
+
+        if streaming:
+            events = [event async for event in runner.resume_stream(agent, session, [], decisions, remaining)]
+
+            assert not any(isinstance(event, RunPaused) for event in events)
+
+            text = "".join(event.content for event in events if isinstance(event, TextDelta))
+            assert text == "Completed"
+        else:
+            reply = await runner.resume(agent, session, [], decisions, remaining)
+            assert isinstance(reply, AgentReplyText)
+            assert reply.response == "Completed"
+
+        assert sorted(executed) == ["Laptop", "Phone"]
+        assert PausedRunState.list(session) == ([other_record] if other_record is not None else [])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [False, True])
+    @pytest.mark.parametrize("failure", ["native", "snapshot"])
+    async def test_resume_failure_preserves_pause_and_allows_retry(self, monkeypatch, streaming, failure):
+        from copy import deepcopy
+        from types import SimpleNamespace
+
+        runner = StrandsRunner()
+        agent = self.create_wrapper()
+        session = Session("resume-recovery")
+
+        agent.create_native_agent.side_effect = lambda: Agent(
+            model=NoInferenceModel(),
+            callback_handler=None,
+            session_manager=None,
+            background_tasks=False,
+        )
+
+        async def invoke(native, content, **kwargs):
+            if "interruptResponse" not in content[0]:
+                native.messages.append({"role": "user", "content": content})
+
+            result = FakeAgentResult(stop_reason="interrupt")
+            result.interrupts = [
+                SimpleNamespace(
+                    id="approval-recovery",
+                    name="approval",
+                    reason="Approve?",
+                )
+            ]
+            return result
+
+        async def stream(native, content, **kwargs):
+            yield {"result": await invoke(native, content, **kwargs)}
+
+        monkeypatch.setattr(Agent, "invoke_async", invoke)
+        monkeypatch.setattr(Agent, "stream_async", stream)
+
+        paused = await runner.run(
+            agent,
+            session,
+            [AgentRequestText(prompt="Request approval")],
+        )
+        assert isinstance(paused, AgentPausedReplyAny)
+
+        record = PausedRunState.get(session, paused.run_id)
+        assert record is not None
+        original = deepcopy(record)
+
+        decisions = [
+            ResumeDecision(
+                id="approval-recovery",
+                status="approved",
+            )
+        ]
+
+        async def resume_once():
+            if streaming:
+                events = [event async for event in runner.resume_stream(agent, session, [], decisions, record)]
+                return events[-1]
+
+            return await runner.resume(agent, session, [], decisions, record)
+
+        async def fail_invoke(*args, **kwargs):
+            raise RuntimeError("Injected native failure")
+
+        async def fail_stream(*args, **kwargs):
+            raise RuntimeError("Injected native failure")
+            yield  # Keep this an async generator.
+
+        def fail_snapshot(*args, **kwargs):
+            raise RuntimeError("Injected snapshot failure")
+
+        # Inject failure only after the original pause exists.
+        with monkeypatch.context() as patch:
+            if failure == "native":
+                patch.setattr(Agent, "invoke_async", fail_invoke)
+                patch.setattr(Agent, "stream_async", fail_stream)
+            else:
+                patch.setattr(Agent, "take_snapshot", fail_snapshot)
+
+            if streaming:
+                with pytest.raises(RuntimeError, match=f"Injected {failure} failure"):
+                    await resume_once()
+            else:
+                reply = await resume_once()
+                assert isinstance(reply, AgentReplyText)
+                assert "Error" in reply.response
+
+            assert PausedRunState.get(session, record.id) == original
+
+        # Retry after removing the injected failure.
+        retried = await resume_once()
+
+        expected_type = RunPaused if streaming else AgentPausedReplyAny
+        assert isinstance(retried, expected_type)
+        assert retried.run_id != record.id
+        assert retried.interruptions[0].id == "approval-recovery"
+
+        assert PausedRunState.get(session, record.id) is None
+        replacement = PausedRunState.get(session, retried.run_id)
+        assert replacement is not None
+        assert PausedRunState.list(session) == [replacement]
+
 
 @pytest.mark.asyncio
 async def test_runtime_session_persistence(monkeypatch) -> None:
@@ -1972,7 +2236,7 @@ class TestStrandsResumeDecisions:
             ResumeDecision(id="i3", message="Continue"),
         ]
 
-        assert StrandsRunner._apply(decisions, record) == [
+        assert StrandsRunner._apply(decisions) == [
             {
                 "interruptResponse": {
                     "interruptId": "i1",
@@ -1994,21 +2258,6 @@ class TestStrandsResumeDecisions:
         ]
 
     @pytest.mark.parametrize(
-        "ids",
-        [
-            ["i1", "i2"],
-            ["i1", "i2", "i3", "i3"],
-            ["i1", "i2", "unknown"],
-        ],
-        ids=["missing", "duplicate", "unknown"],
-    )
-    def test_invalid_interruption_ids(self, record, ids):
-        decisions = [ResumeDecision(id=i, status="approved") for i in ids]
-
-        with pytest.raises(ValueError, match="exactly once"):
-            StrandsRunner._apply(decisions, record)
-
-    @pytest.mark.parametrize(
         "answer,error",
         [
             (
@@ -2026,7 +2275,7 @@ class TestStrandsResumeDecisions:
         ]
 
         with pytest.raises(ValueError, match=error):
-            StrandsRunner._apply(decisions, record)
+            StrandsRunner._apply(decisions)
 
     @pytest.mark.parametrize(
         "field,value,error",
