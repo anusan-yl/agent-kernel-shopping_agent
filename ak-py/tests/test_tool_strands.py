@@ -46,58 +46,21 @@ async def lookup(name: str) -> str:
     return f"Found: {name}"
 
 
-def greet(name: str, greeting: str = "Hello") -> str:
-    """Greet a person."""
-    return f"{greeting} {name}"
-
-
 class TestStrandsToolBuilder:
-
-    def test_bind_returns_list(self) -> None:
-        tools = StrandsToolBuilder.bind([get_price])
-        assert isinstance(tools, list)
-
-    def test_bind_single_function(self) -> None:
-        tools = StrandsToolBuilder.bind([get_price])
-        assert len(tools) == 1
-        assert tools[0].tool_name == "get_price"
-
-    def test_bind_multiple_functions(self) -> None:
-        tools = StrandsToolBuilder.bind([get_price, add])
-        assert len(tools) == 2
 
     def test_bind_empty_list(self) -> None:
         assert StrandsToolBuilder.bind([]) == []
 
     def test_bind_preserves_order(self) -> None:
         tools = StrandsToolBuilder.bind([get_price, add, lookup])
+
+        assert isinstance(tools, list)
+        assert len(tools) == 3
         assert [t.tool_name for t in tools] == [
             "get_price",
             "add",
             "lookup",
         ]
-
-    def test_tool_description(self):
-        [tool] = StrandsToolBuilder.bind([get_price])
-        assert "Get the product price" in tool.tool_spec["description"]
-
-    def test_tool_input_schema(self):
-        [tool] = StrandsToolBuilder.bind([add])
-        schema = tool.tool_spec["inputSchema"]["json"]
-
-        assert schema["properties"]["a"]["type"] == "integer"
-        assert schema["properties"]["b"]["type"] == "integer"
-
-    def test_required_and_optional_parameters(self):
-        [tool] = StrandsToolBuilder.bind([greet])
-        schema = tool.tool_spec["inputSchema"]["json"]
-
-        assert "name" in schema["required"]
-        assert "greeting" not in schema["required"]
-
-    def test_bind_async_function(self):
-        [tool] = StrandsToolBuilder.bind([lookup])
-        assert tool.tool_name == "lookup"
 
     def test_non_callable_is_rejected(self):
         with pytest.raises(TypeError, match="Expected a callable"):

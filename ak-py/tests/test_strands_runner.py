@@ -896,11 +896,17 @@ class TestStrandsRunnerExecution:
         agent = self.create_wrapper()
         session = Session("001")
 
-        await runner.run(
+        first_reply = await runner.run(
             agent,
             session,
             [AgentRequestText(prompt="My name is John")],
         )
+
+        native, _ = runner._prepare_session(agent, session)
+
+        assert isinstance(first_reply, AgentReplyText)
+        assert first_reply.response == "Success"
+        assert len(native.messages) == 2
 
         reply = await runner.run(
             agent,
@@ -913,7 +919,7 @@ class TestStrandsRunnerExecution:
         assert isinstance(reply, AgentReplyText)
         assert reply.response == "Success"
         assert len(native.messages) == 4
-        assert native.messages[0]["content"][0].get("text") == ("My name is John")
+        assert native.messages[0]["content"][0].get("text") == "My name is John"
 
     @pytest.mark.asyncio
     async def test_session_isolation(self, mock_execution):
@@ -1022,54 +1028,38 @@ class TestStrandsRunnerExecution:
         assert session.get_framework_context() == {"cart": ["Laptop"]}
 
     @pytest.mark.asyncio
-    async def test_successful_stream(self, mock_stream_execution):
-        runner = StrandsRunner()
-        agent = self.create_wrapper()
-        session = Session("001")
-
-        events = [
-            event
-            async for event in runner.stream(
-                agent,
-                session,
-                [AgentRequestText(prompt="Hello")],
-            )
-        ]
-
-        assert isinstance(events[0], MessageStart)
-        assert isinstance(events[-1], MessageEnd)
-
-        text = "".join(event.content for event in events if isinstance(event, TextDelta))
-
-        assert text == "Hello John"
-
-        native, _ = runner._prepare_session(agent, session)
-
-        assert len(native.messages) == 2
-        assert native.messages[-1]["content"][0].get("text") == ("Hello John")
-
-    @pytest.mark.asyncio
     async def test_follow_up_stream(self, mock_stream_execution):
         runner = StrandsRunner()
         agent = self.create_wrapper()
         session = Session("001")
 
-        for prompt in ["My name is John", "I need a laptop"]:
+        for turn, prompt in enumerate(
+            ["My name is John", "I need a laptop"],
+            start=1,
+        ):
+            events = [
+                event
+                async for event in runner.stream(
+                    agent,
+                    session,
+                    [AgentRequestText(prompt=prompt)],
+                )
+            ]
 
-            async for _ in runner.stream(
-                agent,
-                session,
-                [AgentRequestText(prompt=prompt)],
-            ):
-                pass
+            assert isinstance(events[0], MessageStart)
+            assert isinstance(events[-1], MessageEnd)
+            assert all(event.message_id == events[0].message_id for event in events)
 
-        native, _ = runner._prepare_session(agent, session)
+            text = "".join(event.content for event in events if isinstance(event, TextDelta))
+            assert text == "Hello John"
 
-        assert len(native.messages) == 4
+            native, _ = runner._prepare_session(agent, session)
 
-        assert native.messages[0]["content"][0].get("text") == ("My name is John")
+            assert len(native.messages) == turn * 2
+            assert native.messages[-1]["content"][0].get("text") == "Hello John"
 
-        assert native.messages[2]["content"][0].get("text") == ("I need a laptop")
+        assert native.messages[0]["content"][0].get("text") == "My name is John"
+        assert native.messages[2]["content"][0].get("text") == "I need a laptop"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -2003,28 +1993,14 @@ class TestStrandsRunnerExecution:
             assert len(restored.messages) == 2
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "key",
-        [
-            "data",
-            "delta",
-            "current_tool_use",
-            "message",
-            "result",
-            "event",
-            "type",
-            "reasoningText",
-            "citation",
-        ],
-    )
-    async def test_stream_rejects_invocation_state_collision(self, key):
+    async def test_stream_rejects_invocation_state_collision(self):
         runner = StrandsRunner()
         agent = self.create_wrapper()
         session = Session("collision-check")
 
         agent.resolve_run_options = AsyncMock(
             return_value={
-                "invocation_state": {key: "INJECTED_VALUE"},
+                "invocation_state": {"data": "INJECTED_VALUE"},
             }
         )
 

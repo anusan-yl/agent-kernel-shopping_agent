@@ -73,6 +73,16 @@ _RESERVED_INVOCATION_STATE_KEYS = {
 }
 
 
+def _validate_supported_run_options(options: Mapping[str, Any]) -> None:
+    """Reject native options that the adapter does not support."""
+    unsupported = set(options) - _SUPPORTED_RUN_OPTIONS
+
+    if unsupported:
+        raise ValueError(
+            f"Unsupported Strands run options: {', '.join(sorted(unsupported))}. " "Pass custom application data through invocation_state."
+        )
+
+
 def _validate_invocation_state(value: Any) -> None:
     """Prevent application state from overwriting native stream fields."""
     if value is None:
@@ -455,7 +465,7 @@ class StrandsRunner(BaseRunner):
         """
 
         content: list[InterruptResponseContent] = []
-
+        response: Any
         for decision in decisions:
             if decision.status is not None:
                 if decision.payload is not None:
@@ -510,19 +520,14 @@ class StrandsRunner(BaseRunner):
 
         kwargs = self._native_kwargs(options)
 
-        unsupported = kwargs.keys() - _SUPPORTED_RUN_OPTIONS
-
-        if unsupported:
-            raise ValueError(
-                f"Unsupported Strands run options: {', '.join(sorted(unsupported))}. " "Pass custom application data through invocation_state."
-            )
+        _validate_supported_run_options(kwargs)
 
         invocation_state = kwargs.get("invocation_state")
         _validate_invocation_state(invocation_state)
 
         if invocation_state is not None:
             # Strands mutates invocation_state during execution.
-            invocation_state = dict(invocation_state)
+            invocation_state = deepcopy(invocation_state)
 
             # Framework context is owned by Agent Kernel.
             invocation_state.pop("framework_context", None)
@@ -1023,13 +1028,7 @@ class StrandsAgent(BaseAgent):
         """Reject reserved and unsupported Strands run options."""
         super().validate_run_options(options)
 
-        unsupported = set(options) - _SUPPORTED_RUN_OPTIONS
-
-        if unsupported:
-            raise ValueError(
-                f"Unsupported Strands run options: {', '.join(sorted(unsupported))}. " "Pass custom application data through invocation_state."
-            )
-
+        _validate_supported_run_options(options)
         _validate_invocation_state(options.get("invocation_state"))
 
     def __init__(
