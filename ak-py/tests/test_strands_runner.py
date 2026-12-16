@@ -15,10 +15,16 @@ from strands.models.model import Model
 from strands.types.content import ContentBlock
 from strands.types.tools import ToolContext as StrandsToolContext
 
-from agentkernel.core import Runtime, Session, ToolContext, session
+from agentkernel.core import Runtime, Session, ToolContext
 from agentkernel.core.builder import SessionStoreBuilder
-from agentkernel.core.event import MessageEnd, MessageStart, PausedInterruption, RunPaused, TextDelta
-from agentkernel.core.model import AgentPausedReplyAny, AgentReplyAny, AgentReplyText, AgentRequest, AgentRequestText, ResumeDecision
+from agentkernel.core.event import (
+    MessageEnd,
+    MessageStart,
+    PausedInterruption,
+    RunPaused,
+    TextDelta,
+)
+from agentkernel.core.model import AgentPausedReplyAny, AgentReplyAny, AgentReplyText, AgentRequestText, ResumeDecision
 from agentkernel.core.paused_run import PausedRunState
 from agentkernel.core.session.in_memory import InMemorySessionStore
 from agentkernel.core.tool import SystemToolFactory
@@ -253,6 +259,33 @@ class TestStrandsRunOptions:
             "structured_output_model": ProductOutput,
             "structured_output_prompt": "Return product details",
         }
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "data",
+            "delta",
+            "current_tool_use",
+            "message",
+            "result",
+            "event",
+            "type",
+            "reasoningText",
+            "citation",
+        ],
+    )
+    def test_declared_invocation_state_rejects_collision(self, runtime, key):
+        spec = make_spec()
+        module = StrandsModule([spec])
+
+        with pytest.raises(
+            ValueError,
+            match="Reserved Strands invocation_state keys",
+        ):
+            module.run_options(
+                spec,
+                invocation_state={key: "INVALID"},
+            )
 
 
 class TestStrandsAgent:
@@ -1490,36 +1523,43 @@ class TestStrandsRunnerExecution:
         assert len(native.messages) > 0
 
     @pytest.mark.asyncio
-    async def test_structured_output_resume(self, monkeypatch):
+    @pytest.mark.parametrize("streaming", [False, True])
+    @pytest.mark.parametrize("fail_first", [False, True])
+    async def test_structured_output_resume(self, monkeypatch, streaming, fail_first):
+        from copy import deepcopy
+
         runner = StrandsRunner()
         agent = self.create_wrapper()
         session = Session("001")
+        missing_output = fail_first
 
-        agent.resolve_run_options = AsyncMock(
-            return_value={
-                "structured_output_model": ProductOutput,
-            }
+        output = ProductOutput(
+            product="Laptop",
+            price=150000,
+            available=True,
         )
+
+        agent.resolve_run_options = AsyncMock(return_value={"structured_output_model": ProductOutput})
 
         async def invoke(native, content, **kwargs):
             assert kwargs["structured_output_model"] is ProductOutput
 
             if "interruptResponse" in content[0]:
                 assert content[0]["interruptResponse"]["response"] == "approved"
-
+                native.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": [{"text": "Resume prose"}],
+                    }
+                )
                 return FakeAgentResult(
-                    stop_reason="tool_use",
-                    structured_output=ProductOutput(
-                        product="Laptop",
-                        price=150000,
-                        available=True,
-                    ),
+                    stop_reason="end_turn" if missing_output else "tool_use",
+                    structured_output=None if missing_output else output,
                 )
 
             native.messages.append({"role": "user", "content": content})
 
             result = FakeAgentResult(stop_reason="interrupt")
-
             result.interrupts = [
                 SimpleNamespace(
                     id="approval-001",
@@ -1527,45 +1567,74 @@ class TestStrandsRunnerExecution:
                     reason="Approve this operation?",
                 )
             ]
-
             return result
 
+        async def stream(native, content, **kwargs):
+            yield {"data": "Intermediate prose"}
+            yield {"result": await invoke(native, content, **kwargs)}
+
         monkeypatch.setattr(Agent, "invoke_async", invoke)
+        monkeypatch.setattr(Agent, "stream_async", stream)
 
-        paused = await runner.run(
-            agent,
-            session,
-            [AgentRequestText(prompt="Get product details")],
-        )
+        requests = [AgentRequestText(prompt="Get product details")]
 
-        assert isinstance(paused, AgentPausedReplyAny)
+        if streaming:
+            events = [event async for event in runner.stream(agent, session, requests)]
+            assert len(events) == 1
+            paused = events[0]
+            assert isinstance(paused, RunPaused)
+        else:
+            paused = await runner.run(agent, session, requests)
+            assert isinstance(paused, AgentPausedReplyAny)
 
         record = PausedRunState.get(session, paused.run_id)
-
         assert record is not None
+        original = deepcopy(record)
 
-        reply = await runner.resume(
-            agent,
-            session,
-            [],
-            [
-                ResumeDecision(
-                    id="approval-001",
-                    status="approved",
-                )
-            ],
-            record,
-        )
+        decisions = [ResumeDecision(id="approval-001", status="approved")]
 
-        assert isinstance(reply, AgentReplyAny)
+        async def resume_once():
+            if streaming:
+                return [event async for event in runner.resume_stream(agent, session, [], decisions, record)]
+            return await runner.resume(agent, session, [], decisions, record)
 
-        assert reply.content == {
-            "product": "Laptop",
-            "price": 150000,
-            "available": True,
-        }
+        if fail_first:
+            error = "without the requested structured output"
+
+            if streaming:
+                with pytest.raises(RuntimeError, match=error):
+                    await resume_once()
+            else:
+                failed = await resume_once()
+                assert isinstance(failed, AgentReplyText)
+                assert error in failed.response
+
+            assert PausedRunState.get(session, record.id) == original
+
+            restored, _ = runner._prepare_session(agent, session)
+            assert restored.messages == []
+
+            missing_output = False
+
+        result = await resume_once()
+        expected_reply = AgentReplyAny.from_output(output)
+        assert expected_reply is not None
+
+        if streaming:
+            assert len(result) == 3
+            assert isinstance(result[0], MessageStart)
+            assert isinstance(result[1], TextDelta)
+            assert isinstance(result[2], MessageEnd)
+            assert result[0].message_id == result[1].message_id == result[2].message_id
+            assert result[1].content == str(expected_reply)
+        else:
+            assert isinstance(result, AgentReplyAny)
+            assert result.content == expected_reply.content
 
         assert PausedRunState.get(session, record.id) is None
+
+        restored, _ = runner._prepare_session(agent, session)
+        assert len(restored.messages) == 2
 
     @pytest.mark.asyncio
     async def test_native_structured_output_stream(self):
@@ -1579,12 +1648,7 @@ class TestStrandsRunnerExecution:
             session_manager=None,
             background_tasks=False,
         )
-
-        agent.resolve_run_options = AsyncMock(
-            return_value={
-                "structured_output_model": ProductOutput,
-            }
-        )
+        agent.resolve_run_options = AsyncMock(return_value={"structured_output_model": ProductOutput})
 
         events = [
             event
@@ -1596,21 +1660,17 @@ class TestStrandsRunnerExecution:
         ]
 
         assert len(events) == 3
-
         assert isinstance(events[0], MessageStart)
         assert isinstance(events[1], TextDelta)
         assert isinstance(events[2], MessageEnd)
-
         assert events[0].message_id == events[1].message_id == events[2].message_id
 
         output = ProductOutput.model_validate_json(events[1].content)
-
         assert output.product == "Laptop"
         assert output.price == 150000
         assert output.available is True
 
         native, _ = runner._prepare_session(agent, session)
-
         assert len(native.messages) > 0
 
     @pytest.mark.asyncio
@@ -1876,6 +1936,112 @@ class TestStrandsRunnerExecution:
         replacement = PausedRunState.get(session, retried.run_id)
         assert replacement is not None
         assert PausedRunState.list(session) == [replacement]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("missing_output", [False, True])
+    async def test_structured_stream_suppresses_prose(self, monkeypatch, missing_output):
+        runner = StrandsRunner()
+        agent = self.create_wrapper()
+        session = Session("structured-stream")
+
+        agent.resolve_run_options = AsyncMock(return_value={"structured_output_model": ProductOutput})
+
+        output = ProductOutput(
+            product="Laptop",
+            price=150000,
+            available=True,
+        )
+
+        async def stream(native, content, **kwargs):
+            assert kwargs["structured_output_model"] is ProductOutput
+
+            native.messages.append({"role": "user", "content": content})
+            native.messages.append(
+                {
+                    "role": "assistant",
+                    "content": [{"text": "Here is the product."}],
+                }
+            )
+
+            yield {"data": "Here is the product."}
+            yield {"result": FakeAgentResult(structured_output=None if missing_output else output)}
+
+        monkeypatch.setattr(Agent, "stream_async", stream)
+
+        events = []
+
+        async def consume():
+            async for event in runner.stream(
+                agent,
+                session,
+                [AgentRequestText(prompt="Get product details")],
+            ):
+                events.append(event)
+
+        if missing_output:
+            with pytest.raises(
+                RuntimeError,
+                match="without the requested structured output",
+            ):
+                await consume()
+
+            assert events == []
+
+            restored, _ = runner._prepare_session(agent, session)
+            assert restored.messages == []
+        else:
+            await consume()
+
+            assert len(events) == 3
+            assert isinstance(events[0], MessageStart)
+            assert isinstance(events[1], TextDelta)
+            assert isinstance(events[2], MessageEnd)
+            assert events[0].message_id == events[1].message_id == events[2].message_id
+            assert events[1].content == str(AgentReplyAny.from_output(output))
+
+            restored, _ = runner._prepare_session(agent, session)
+            assert len(restored.messages) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "data",
+            "delta",
+            "current_tool_use",
+            "message",
+            "result",
+            "event",
+            "type",
+            "reasoningText",
+            "citation",
+        ],
+    )
+    async def test_stream_rejects_invocation_state_collision(self, key):
+        runner = StrandsRunner()
+        agent = self.create_wrapper()
+        session = Session("collision-check")
+
+        agent.resolve_run_options = AsyncMock(
+            return_value={
+                "invocation_state": {key: "INJECTED_VALUE"},
+            }
+        )
+
+        events = []
+
+        with pytest.raises(
+            ValueError,
+            match="Reserved Strands invocation_state keys",
+        ):
+            async for event in runner.stream(
+                agent,
+                session,
+                [AgentRequestText(prompt="Hello")],
+            ):
+                events.append(event)
+
+        assert events == []
 
 
 @pytest.mark.asyncio

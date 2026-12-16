@@ -60,6 +60,34 @@ _SUPPORTED_RUN_OPTIONS = {
 
 _log = logging.getLogger("ak.strands.runner")
 
+_RESERVED_INVOCATION_STATE_KEYS = {
+    "data",
+    "delta",
+    "current_tool_use",
+    "message",
+    "result",
+    "event",
+    "type",
+    "reasoningText",
+    "citation",
+}
+
+
+def _validate_invocation_state(value: Any) -> None:
+    """Prevent application state from overwriting native stream fields."""
+    if value is None:
+        return
+
+    if not isinstance(value, dict):
+        raise TypeError("invocation_state must be a dictionary")
+
+    collisions = _RESERVED_INVOCATION_STATE_KEYS.intersection(value)
+
+    if collisions:
+        raise ValueError(
+            "Reserved Strands invocation_state keys: " f"{', '.join(sorted(collisions))}. " "Put application data under a separate key such as 'app'."
+        )
+
 
 class StrandsToolBuilder(ToolBuilder):
     """
@@ -490,11 +518,9 @@ class StrandsRunner(BaseRunner):
             )
 
         invocation_state = kwargs.get("invocation_state")
+        _validate_invocation_state(invocation_state)
 
         if invocation_state is not None:
-            if not isinstance(invocation_state, dict):
-                raise TypeError("invocation_state must be a dictionary")
-
             # Strands mutates invocation_state during execution.
             invocation_state = dict(invocation_state)
 
@@ -513,15 +539,19 @@ class StrandsRunner(BaseRunner):
         return kwargs
 
     @staticmethod
-    def _validate_completed_result(result: Any) -> None:
-        """Validate the terminal result of a Strands execution."""
-        if result.stop_reason in ("end_turn", "stop_sequence"):
-            return
+    def _validate_completed_result(
+        result: Any,
+        structured_mode: bool = False,
+    ) -> None:
+        """Validate completion before committing conversation state."""
+        completed = result.stop_reason in ("end_turn", "stop_sequence")
+        structured_completion = result.stop_reason == "tool_use" and result.structured_output is not None
 
-        if result.stop_reason == "tool_use" and result.structured_output is not None:
-            return
+        if not completed and not structured_completion:
+            raise RuntimeError(f"Strands execution stopped: {result.stop_reason}")
 
-        raise RuntimeError(f"Strands execution stopped: {result.stop_reason}")
+        if structured_mode and result.structured_output is None:
+            raise RuntimeError("Strands completed without the requested structured output")
 
     async def run(
         self,
@@ -586,7 +616,10 @@ class StrandsRunner(BaseRunner):
                 )
 
             # Validate completed execution.
-            self._validate_completed_result(result)
+            self._validate_completed_result(
+                result,
+                structured_mode=options.get("structured_output_model") is not None,
+            )
 
             # Capture the completed conversation.
             self._finalize_session(
@@ -700,7 +733,10 @@ class StrandsRunner(BaseRunner):
                 )
 
             # Validate completed execution.
-            self._validate_completed_result(result)
+            self._validate_completed_result(
+                result,
+                structured_mode=options.get("structured_output_model") is not None,
+            )
 
             # Save the completed conversation.
             self._finalize_session(
@@ -737,6 +773,10 @@ class StrandsRunner(BaseRunner):
             )
 
         except Exception as e:
+            _log.exception(
+                "Strands resume failed for paused run '%s'",
+                record.id,
+            )
             return AgentReplyText(
                 response=user_facing_error_message(e),
             )
@@ -855,6 +895,8 @@ class StrandsRunner(BaseRunner):
 
             options = await agent.resolve_run_options(session, requests)
 
+            structured_mode = options.get("structured_output_model") is not None
+
             incoming = self._load_framework_context(session)
             produced = deepcopy(incoming)
 
@@ -878,7 +920,7 @@ class StrandsRunner(BaseRunner):
 
                     text = event.get("data")
 
-                    if isinstance(text, str) and text:
+                    if not structured_mode and isinstance(text, str) and text:
 
                         if message_id is None:
                             message_id = uuid4().hex
@@ -916,8 +958,10 @@ class StrandsRunner(BaseRunner):
                 return
 
             # Validate completed execution.
-            self._validate_completed_result(result)
-
+            self._validate_completed_result(
+                result,
+                structured_mode=structured_mode,
+            )
             self._finalize_session(
                 agent.name,
                 strands_session,
@@ -939,9 +983,7 @@ class StrandsRunner(BaseRunner):
             if message_id is not None:
                 yield MessageEnd(message_id=message_id)
 
-            structured = AgentReplyAny.from_output(
-                result.structured_output,
-            )
+            structured = AgentReplyAny.from_output(result.structured_output) if structured_mode else None
 
             if structured is not None:
                 structured_message_id = uuid4().hex
@@ -987,6 +1029,8 @@ class StrandsAgent(BaseAgent):
             raise ValueError(
                 f"Unsupported Strands run options: {', '.join(sorted(unsupported))}. " "Pass custom application data through invocation_state."
             )
+
+        _validate_invocation_state(options.get("invocation_state"))
 
     def __init__(
         self,
