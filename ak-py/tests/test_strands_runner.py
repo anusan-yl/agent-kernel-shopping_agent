@@ -767,6 +767,79 @@ class TestStrandsRunnerExecution:
         monkeypatch.setattr(Agent, "stream_async", stream)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [False, True])
+    async def test_attachments_execute_and_restore(self, streaming, mock_execution, mock_stream_execution):
+        from agentkernel.core.model import AgentRequestFile, AgentRequestImage
+
+        runner = StrandsRunner()
+        agent = self.create_wrapper()
+        session = Session("attachments")
+
+        requests = [
+            AgentRequestText(prompt="Describe these attachments"),
+            AgentRequestImage(
+                name="sample.png",
+                image_data="eA==",
+                mime_type="image/png",
+            ),
+            AgentRequestFile(
+                name="sample.txt",
+                file_data="eQ==",
+                mime_type="text/plain",
+            ),
+        ]
+
+        expected_content = [
+            {"text": "Describe these attachments"},
+            {
+                "image": {
+                    "format": "png",
+                    "source": {"bytes": b"x"},
+                }
+            },
+            {
+                "document": {
+                    "format": "txt",
+                    "name": "Document 1",
+                    "source": {"bytes": b"y"},
+                }
+            },
+        ]
+
+        if streaming:
+            events = [event async for event in runner.stream(agent, session, requests)]
+            text = "".join(event.content for event in events if isinstance(event, TextDelta))
+            assert text == "Hello John"
+        else:
+            reply = await runner.run(agent, session, requests)
+            assert isinstance(reply, AgentReplyText)
+            assert reply.response == "Success"
+
+        # A fresh native agent must restore the attachment bytes.
+        restored, _ = runner._prepare_session(agent, session)
+        assert len(restored.messages) == 2
+        assert restored.messages[0] == {
+            "role": "user",
+            "content": expected_content,
+        }
+
+        # A later execution must retain the original attachments.
+        follow_up = [AgentRequestText(prompt="Continue")]
+
+        if streaming:
+            events = [event async for event in runner.stream(agent, session, follow_up)]
+            assert any(isinstance(event, TextDelta) for event in events)
+        else:
+            reply = await runner.run(agent, session, follow_up)
+            assert isinstance(reply, AgentReplyText)
+            assert reply.response == "Success"
+
+        restored, _ = runner._prepare_session(agent, session)
+        assert len(restored.messages) == 4
+        assert restored.messages[0]["content"] == expected_content
+        assert restored.messages[2]["content"] == [{"text": "Continue"}]
+
+    @pytest.mark.asyncio
     async def test_first_run(self, mock_execution):
         runner = StrandsRunner()
         agent = self.create_wrapper()
@@ -2317,3 +2390,145 @@ class TestStrandsResumeDecisions:
     def test_resume_rejects_new_content(self):
         with pytest.raises(ValueError, match="cannot accept new content"):
             StrandsRunner._reject_unresumable([AgentRequestText(prompt="New request")])
+
+
+@pytest.mark.parametrize("data_uri", [False, True])
+@pytest.mark.parametrize(
+    "kind,mime,format_name",
+    [
+        ("image", "image/png", "png"),
+        ("image", "image/jpeg", "jpeg"),
+        ("image", "image/gif", "gif"),
+        ("image", "image/webp", "webp"),
+        ("document", "application/pdf", "pdf"),
+        ("document", "text/csv", "csv"),
+        ("document", "application/msword", "doc"),
+        (
+            "document",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "docx",
+        ),
+        ("document", "application/vnd.ms-excel", "xls"),
+        (
+            "document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "xlsx",
+        ),
+        ("document", "text/html", "html"),
+        ("document", "text/plain", "txt"),
+        ("document", "text/markdown", "md"),
+    ],
+)
+def test_attachment_conversion(kind, mime, format_name, data_uri):
+    import base64
+
+    from agentkernel.core.model import AgentRequestFile, AgentRequestImage
+
+    raw = b"attachment bytes"
+    encoded = base64.b64encode(raw).decode()
+    data = f"data:{mime};base64,{encoded}" if data_uri else encoded
+    explicit_mime = None if data_uri else mime
+
+    if kind == "image":
+        request = AgentRequestImage(
+            name="sample",
+            image_data=data,
+            mime_type=explicit_mime,
+        )
+    else:
+        request = AgentRequestFile(
+            name="sample",
+            file_data=data,
+            mime_type=explicit_mime,
+        )
+
+    prompt, content = StrandsRunner._process_requests([request])
+
+    expected = {
+        "format": format_name,
+        "source": {"bytes": raw},
+    }
+    if kind == "document":
+        expected["name"] = "Document 1"
+
+    assert prompt == ""
+    assert content == [{kind: expected}]
+
+
+def test_attachment_conversion_preserves_order_and_prompts():
+    from agentkernel.core.model import AgentRequestFile, AgentRequestImage
+
+    prompt, content = StrandsRunner._process_requests(
+        [
+            AgentRequestText(prompt="Inspect these"),
+            AgentRequestImage(
+                name="image",
+                prompt="Describe this image",
+                image_data="eA==",
+                mime_type="image/png",
+            ),
+            AgentRequestFile(
+                name="first.txt",
+                file_data="eA==",
+                mime_type="text/plain",
+            ),
+            AgentRequestFile(
+                name="second.txt",
+                file_data="eA==",
+                mime_type="text/plain",
+            ),
+        ]
+    )
+
+    assert prompt == "Inspect these\nDescribe this image"
+    assert content == [
+        {"text": "Inspect these"},
+        {"text": "Describe this image"},
+        {"image": {"format": "png", "source": {"bytes": b"x"}}},
+        {
+            "document": {
+                "format": "txt",
+                "name": "Document 1",
+                "source": {"bytes": b"x"},
+            }
+        },
+        {
+            "document": {
+                "format": "txt",
+                "name": "Document 2",
+                "source": {"bytes": b"x"},
+            }
+        },
+    ]
+
+
+@pytest.mark.parametrize("kind", ["image", "document"])
+@pytest.mark.parametrize(
+    "data,mime,error",
+    [
+        ("", "image/png", "empty"),
+        ("https://example.com/file", None, "URLs are unsupported"),
+        ("s3://bucket/file", None, "URLs are unsupported"),
+        ("eA==", None, "mime_type is required"),
+        ("%%%", "image/png", "invalid base64"),
+        ("data:image/png,eA==", None, "base64 data URI"),
+        ("data:;base64,eA==", None, "missing its MIME type"),
+        (
+            "data:image/png;base64,eA==",
+            "image/jpeg",
+            "MIME types do not match",
+        ),
+        ("data:image/png;base64,", None, "empty"),
+        ("eA==", "application/octet-stream", "Unsupported"),
+    ],
+)
+def test_attachment_conversion_rejects_invalid_input(kind, data, mime, error):
+    from agentkernel.core.model import AgentRequestFile, AgentRequestImage
+
+    if kind == "image":
+        request = AgentRequestImage(name="sample", image_data=data, mime_type=mime)
+    else:
+        request = AgentRequestFile(name="sample", file_data=data, mime_type=mime)
+
+    with pytest.raises(ValueError, match=error):
+        StrandsRunner._process_requests([request])

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
@@ -33,6 +35,8 @@ from ...core.model import (
     AgentReplyText,
     AgentRequest,
     AgentRequestAny,
+    AgentRequestFile,
+    AgentRequestImage,
     AgentRequestText,
     AgentResumeRequestAny,
     ResumeDecision,
@@ -206,13 +210,70 @@ class StrandsRunner(BaseRunner):
         strands_session.save(agent_name, native_agent)
 
     @staticmethod
+    def _decode_attachment(
+        data: str,
+        mime_type: str | None,
+    ) -> tuple[str, bytes]:
+        """Decode a base64 attachment and resolve its MIME type."""
+        if not data:
+            raise ValueError("Attachment data is empty")
+
+        if data.lower().startswith(("http://", "https://", "s3://")):
+            raise ValueError("Strands attachments require base64 data; URLs are unsupported")
+
+        if data.startswith("data:"):
+            header, separator, data = data.partition(",")
+            if not separator or not header.lower().endswith(";base64"):
+                raise ValueError("Attachment must use a base64 data URI")
+
+            embedded_mime = header[5:].split(";", 1)[0].strip().lower()
+            if not embedded_mime:
+                raise ValueError("Attachment data URI is missing its MIME type")
+
+            if mime_type and mime_type.strip().lower() != embedded_mime:
+                raise ValueError("Attachment MIME types do not match")
+
+            mime_type = embedded_mime
+
+        if not mime_type:
+            raise ValueError("Attachment mime_type is required")
+
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("Attachment contains invalid base64 data") from exc
+
+        if not raw:
+            raise ValueError("Attachment data is empty")
+
+        return mime_type.strip().lower(), raw
+
+    @staticmethod
     def _process_requests(
         requests: list[AgentRequest],
     ) -> tuple[str, list[ContentBlock]]:
         """Convert AK requests into native Strands content."""
+        image_formats = {
+            "image/png": "png",
+            "image/jpeg": "jpeg",
+            "image/gif": "gif",
+            "image/webp": "webp",
+        }
+        document_formats = {
+            "application/pdf": "pdf",
+            "text/csv": "csv",
+            "application/msword": "doc",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+            "application/vnd.ms-excel": "xls",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+            "text/html": "html",
+            "text/plain": "txt",
+            "text/markdown": "md",
+        }
 
         prompts: list[str] = []
         content: list[ContentBlock] = []
+        document_count = 0
 
         for req in requests:
             if isinstance(req, AgentRequestAny):
@@ -221,6 +282,47 @@ class StrandsRunner(BaseRunner):
             if isinstance(req, AgentRequestText):
                 prompts.append(req.prompt)
                 content.append({"text": req.prompt})
+
+            elif isinstance(req, AgentRequestImage):
+                mime, raw = StrandsRunner._decode_attachment(req.image_data, req.mime_type)
+                if mime not in image_formats:
+                    raise ValueError(f"Unsupported image MIME type: {mime}")
+
+                if req.prompt:
+                    prompts.append(req.prompt)
+                    content.append({"text": req.prompt})
+
+                content.append(
+                    cast(
+                        ContentBlock,
+                        {
+                            "image": {
+                                "format": image_formats[mime],
+                                "source": {"bytes": raw},
+                            }
+                        },
+                    )
+                )
+
+            elif isinstance(req, AgentRequestFile):
+                mime, raw = StrandsRunner._decode_attachment(req.file_data, req.mime_type)
+                if mime not in document_formats:
+                    raise ValueError(f"Unsupported document MIME type: {mime}")
+
+                document_count += 1
+                content.append(
+                    cast(
+                        ContentBlock,
+                        {
+                            "document": {
+                                "format": document_formats[mime],
+                                "name": f"Document {document_count}",
+                                "source": {"bytes": raw},
+                            }
+                        },
+                    )
+                )
+
             else:
                 raise ValueError(f"Unsupported request type: {type(req).__name__}")
 
@@ -516,6 +618,7 @@ class StrandsRunner(BaseRunner):
             )
 
         except Exception as e:
+            _log.exception("Strands execution failed")
             return AgentReplyText(
                 response=user_facing_error_message(e),
                 prompt=prompt,
