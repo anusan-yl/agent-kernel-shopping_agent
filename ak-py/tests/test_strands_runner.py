@@ -15,7 +15,7 @@ from strands.models.model import Model
 from strands.types.content import ContentBlock
 from strands.types.tools import ToolContext as StrandsToolContext
 
-from agentkernel.core import Runtime, Session, ToolContext
+from agentkernel.core import Principal, Runtime, Session, ToolContext, ToolFilter
 from agentkernel.core.builder import SessionStoreBuilder
 from agentkernel.core.event import (
     MessageEnd,
@@ -24,7 +24,7 @@ from agentkernel.core.event import (
     RunPaused,
     TextDelta,
 )
-from agentkernel.core.model import AgentPausedReplyAny, AgentReplyAny, AgentReplyText, AgentRequestText, ResumeDecision
+from agentkernel.core.model import AgentPausedReplyAny, AgentReplyAny, AgentReplyText, AgentRequestText, ResumeDecision, AgentRequest
 from agentkernel.core.paused_run import PausedRunState
 from agentkernel.core.session.in_memory import InMemorySessionStore
 from agentkernel.core.tool import SystemToolFactory
@@ -166,18 +166,25 @@ class TestStrandsModule:
         with pytest.raises(ValueError, match="non-empty name"):
             StrandsModule([make_spec(name)])
 
-    def test_unsupported_authorization(self, runtime, monkeypatch):
+    def test_authorization_module_loads(self, runtime, monkeypatch):
+        gate = Mock()
+
         monkeypatch.setattr(
             Runtime,
             "access_gate",
-            staticmethod(lambda: object()),
+            staticmethod(lambda: gate),
         )
 
-        with pytest.raises(
-            PermissionError,
-            match="authorization is not supported",
-        ):
-            StrandsModule([make_spec()])
+        spec = make_spec()
+        module = StrandsModule([spec])
+        agent = module.get_agent(spec.name)
+
+        assert isinstance(agent, StrandsAgent)
+
+        gate.validate_configuration.assert_called_once_with(
+            [agent],
+            registry_wide=False,
+        )
 
     def test_unsupported_tracing(self, runtime, monkeypatch):
         monkeypatch.setattr(
@@ -2018,6 +2025,107 @@ class TestStrandsRunnerExecution:
                 events.append(event)
 
         assert events == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [False, True])
+    @pytest.mark.parametrize("policy", ["ungated", "allow", "deny"])
+    async def test_access_gate_tool_execution(self, streaming, policy):
+        runner = StrandsRunner()
+        agent = self.create_wrapper()
+        session = Session("tool-policy")
+        effects = []
+
+        @tool
+        def probe(product: str) -> str:
+            """Record a product."""
+            effects.append(product)
+            return "Recorded"
+
+        class ToolCallingModel(FakeResponseModel):
+            async def stream(self, messages, *args, **kwargs):
+                if any("toolResult" in block for block in messages[-1]["content"]):
+                    async for event in super().stream(
+                        messages,
+                        *args,
+                        **kwargs,
+                    ):
+                        yield event
+                    return
+
+                yield {"messageStart": {"role": "assistant"}}
+
+                yield {
+                    "contentBlockStart": {
+                        "start": {
+                            "toolUse": {
+                                "toolUseId": "gated-call-001",
+                                "name": "probe",
+                            }
+                        }
+                    }
+                }
+
+                yield {
+                    "contentBlockDelta": {
+                        "delta": {
+                            "toolUse": {
+                                "input": '{"product": "Laptop"}',
+                            }
+                        }
+                    }
+                }
+
+                yield {"contentBlockStop": {}}
+                yield {"messageStop": {"stopReason": "tool_use"}}
+
+        agent.create_native_agent.side_effect = lambda: Agent(
+            model=ToolCallingModel(),
+            tools=[probe],
+            callback_handler=None,
+            session_manager=None,
+            background_tasks=False,
+        )
+
+        if policy != "ungated":
+            session._publish_run(
+                Principal.anonymous(),
+                ToolFilter(
+                    level="read",
+                    allowed=(frozenset({"probe"}) if policy == "allow" else frozenset()),
+                    reasons={"probe": "Write access required"},
+                ),
+            )
+
+        requests = [AgentRequestText(prompt="Record Laptop")]
+
+        if streaming:
+            events = [
+                event
+                async for event in runner.stream(
+                    agent,
+                    session,
+                    requests,
+                )
+            ]
+
+            text = "".join(event.content for event in events if isinstance(event, TextDelta))
+            assert text == "Hello John"
+        else:
+            reply = await runner.run(agent, session, requests)
+
+            assert isinstance(reply, AgentReplyText)
+            assert reply.response == "Hello John"
+
+        native, _ = runner._prepare_session(agent, session)
+
+        results = [block["toolResult"] for message in native.messages for block in message["content"] if "toolResult" in block]
+
+        assert len(results) == 1
+        assert effects == ([] if policy == "deny" else ["Laptop"])
+
+        assert results[0]["status"] == ("error" if policy == "deny" else "success")
+
+        assert results[0]["content"][0]["text"] == ("Write access required" if policy == "deny" else "Recorded")
 
 
 @pytest.mark.asyncio

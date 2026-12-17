@@ -11,6 +11,8 @@ from typing import Any, cast
 from uuid import uuid4
 
 from strands import Agent, tool
+from strands.hooks import BeforeToolCallEvent, HookOrder
+from strands.middleware import InvokeModelContext, InvokeModelStage
 from strands.models.model import Model
 from strands.types import Snapshot
 from strands.types.content import ContentBlock
@@ -18,7 +20,7 @@ from strands.types.interrupt import InterruptResponseContent
 
 from ...core import Agent as BaseAgent
 from ...core import Runner as BaseRunner
-from ...core import Runtime, Session, ToolBuilder, ToolContext
+from ...core import Runtime, Session, ToolBuilder, ToolContext, ToolGate
 from ...core.config import AKConfig
 from ...core.event import (
     MessageEnd,
@@ -544,6 +546,70 @@ class StrandsRunner(BaseRunner):
         return kwargs
 
     @staticmethod
+    def _install_tool_gate(
+        native_agent: Agent,
+        session: Session | None,
+        options: Mapping[str, Any],
+    ) -> None:
+        """Filter model-visible tools and enforce execution permissions."""
+        if session is None or ToolGate.current(session) is None:
+            return
+
+        structured_model = options.get("structured_output_model")
+
+        def is_output_validator(name: str) -> bool:
+            selected = native_agent.tool_registry.dynamic_tools.get(name)
+
+            return (
+                structured_model is not None
+                and selected is not None
+                and selected.tool_name == name
+                and selected.tool_type == "structured_output"
+                and getattr(
+                    selected,
+                    "structured_output_model",
+                    None,
+                )
+                is structured_model
+            )
+
+        def filter_tools(
+            context: InvokeModelContext,
+        ) -> InvokeModelContext:
+            visible = [spec for spec in context.tool_specs if (is_output_validator(spec["name"]) or ToolGate.refusal(spec["name"], session) is None)]
+
+            return context.replace(tool_specs=visible)
+
+        native_agent.add_middleware(
+            InvokeModelStage.Input,
+            filter_tools,
+        )
+
+        def before_tool_call(event: BeforeToolCallEvent) -> None:
+            name = event.tool_use["name"]
+            selected = event.selected_tool
+
+            if is_output_validator(name) and native_agent.tool_registry.dynamic_tools.get(name) is selected:
+                return
+
+            reason = ToolGate.refusal(name, session)
+
+            if reason is None and selected is not None and selected.tool_name != name:
+                reason = ToolGate.refusal(
+                    selected.tool_name,
+                    session,
+                )
+
+            if reason is not None:
+                event.cancel_tool = reason
+
+        native_agent.add_hook(
+            before_tool_call,
+            BeforeToolCallEvent,
+            order=HookOrder.SDK_LAST,
+        )
+
+    @staticmethod
     def _validate_completed_result(
         result: Any,
         structured_mode: bool = False,
@@ -570,10 +636,6 @@ class StrandsRunner(BaseRunner):
         context: ToolContext | None = None
 
         try:
-            # Until the Strands tool gate is implemented,
-            # do not execute under an authorization configuration.
-            if Runtime.access_gate() is not None:
-                raise PermissionError("Strands authorization is not supported yet")
 
             self._ensure_no_pending_run(agent, session)
 
@@ -604,6 +666,7 @@ class StrandsRunner(BaseRunner):
             native_agent, strands_session = self._prepare_session(agent, session)
 
             kwargs = self._native_run_kwargs(options, produced)
+            self._install_tool_gate(native_agent, session, options)
 
             result = await native_agent.invoke_async(
                 content,
@@ -678,9 +741,6 @@ class StrandsRunner(BaseRunner):
         Resume a previously interrupted Strands execution.
         """
 
-        if Runtime.access_gate() is not None:
-            raise PermissionError("Strands authorization is not supported yet")
-
         if session is None:
             raise ValueError("Strands HITL requires a session")
 
@@ -720,6 +780,7 @@ class StrandsRunner(BaseRunner):
             strands_session = self._session(session)
 
             kwargs = self._native_run_kwargs(options, produced)
+            self._install_tool_gate(native_agent, session, options)
 
             result = await native_agent.invoke_async(
                 content,
@@ -798,9 +859,6 @@ class StrandsRunner(BaseRunner):
     ) -> AsyncGenerator[StreamEvent, None]:
         """Stream a new Strands execution."""
 
-        if Runtime.access_gate() is not None:
-            raise PermissionError("Strands authorization is not supported yet")
-
         self._ensure_no_pending_run(agent, session)
 
         _, content = self._process_requests(requests)
@@ -832,9 +890,6 @@ class StrandsRunner(BaseRunner):
         record: PausedRun,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Resume and stream an interrupted Strands execution."""
-
-        if Runtime.access_gate() is not None:
-            raise PermissionError("Strands authorization is not supported yet")
 
         if session is None:
             raise ValueError("Strands HITL requires a session")
@@ -911,6 +966,7 @@ class StrandsRunner(BaseRunner):
             message_id = None
 
             kwargs = self._native_run_kwargs(options, produced)
+            self._install_tool_gate(native_agent, session, options)
 
             events = cast(
                 AsyncGenerator[Any, None],
@@ -1186,9 +1242,6 @@ class StrandsModule(Module):
 
         if not isinstance(agent.name, str) or not agent.name.strip():
             raise ValueError("Strands agents must have a non-empty name")
-
-        if Runtime.access_gate() is not None:
-            raise PermissionError("Strands authorization is not supported yet")
 
         return StrandsAgent(
             agent.name,
