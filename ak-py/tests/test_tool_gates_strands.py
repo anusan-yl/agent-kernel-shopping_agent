@@ -1,22 +1,22 @@
 """Strands gating through Runtime and static authorization; no live LLM."""
 
 import json
-
+from agentkernel.sandbox import principal
 import pytest
 from pydantic import BaseModel
+from collections.abc import AsyncGenerator
+
+
 from strands import tool
 from strands.models.model import Model
 from strands.types.tools import ToolContext as StrandsToolContext
+from strands.types.streaming import StreamEvent as NativeStreamEvent
+
 
 from agentkernel.core import Principal, Runtime, ToolContext, ToolFilter
 from agentkernel.core.config import AKConfig
 from agentkernel.core.event import RunPaused
-from agentkernel.core.model import (
-    AgentReplyAny,
-    AgentRequestText,
-    AgentResumeRequestAny,
-    ResumeDecision,
-)
+from agentkernel.core.model import AgentReplyAny, AgentRequestText, AgentResumeRequestAny, ResumeDecision, AgentRequest, AgentPausedReplyAny
 from agentkernel.core.paused_run import PausedRunState
 from agentkernel.core.registry import AgentNotFoundError
 from agentkernel.core.session.in_memory import InMemorySessionStore
@@ -26,6 +26,7 @@ from agentkernel.strands import (
     StrandsModule,
     StrandsToolBuilder,
 )
+from agentkernel.framework.strands.strands import StrandsAgent
 
 ALICE = Principal(
     subject="alice",
@@ -34,7 +35,7 @@ ALICE = Principal(
     groups=["support"],
 )
 
-PROMPT = [AgentRequestText(prompt="Process order 7")]
+PROMPT: list[AgentRequest] = [AgentRequestText(prompt="Process order 7")]
 
 
 class Scripted(Model):
@@ -54,7 +55,13 @@ class Scripted(Model):
     def structured_output(self, *args, **kwargs):
         raise AssertionError("Legacy structured_output method is not expected")
 
-    async def stream(self, messages, tool_specs=None, *args, **kwargs):
+    async def stream(
+        self,
+        messages,
+        tool_specs=None,
+        *args,
+        **kwargs,
+    ) -> AsyncGenerator[NativeStreamEvent, None]:
         self.shown.append([spec["name"] for spec in tool_specs or []])
 
         # Existing stream body continues here.
@@ -150,7 +157,10 @@ def billing(tools, calls, shown=None):
         ]
     )
 
-    return module, module.get_agent("billing")
+    agent = module.get_agent("billing")
+    assert isinstance(agent, StrandsAgent)
+
+    return module, agent
 
 
 async def execute(runtime, agent, session, requests, streaming):
@@ -198,7 +208,9 @@ async def test_runtime_policy_controls_bound_tools(
 
     def refund(order_id: str) -> str:
         """Refund an order."""
-        assert ToolContext.get().principal.subject == "alice"
+        principal = ToolContext.get().principal
+        assert principal is not None
+        assert principal.subject == "alice"
         effects.append(order_id)
         return "refunded"
 
@@ -367,8 +379,11 @@ async def test_resume_rechecks_revoked_permission(
         )
 
         if streaming:
+            assert isinstance(initial, list)
+
             paused = next(chunk.event for chunk in initial if isinstance(chunk.event, RunPaused))
         else:
+            assert isinstance(initial, AgentPausedReplyAny)
             paused = initial
 
         record = PausedRunState.get(session, paused.run_id)
@@ -433,6 +448,7 @@ async def test_missing_agent_grant_prevents_model_creation(
         )
 
         agent = module.get_agent("billing")
+        assert isinstance(agent, StrandsAgent)
         session = runtime.sessions().new("no-grant")
 
         if streaming:
@@ -448,6 +464,7 @@ async def test_missing_agent_grant_prevents_model_creation(
 
             assert len(chunks) == 1
             assert chunks[0].done is True
+            assert chunks[0].error is not None
             assert "not found" in chunks[0].error
             assert chunks[0].event is None
         else:
@@ -490,6 +507,8 @@ async def test_another_principal_cannot_reuse_the_session(
             [refund],
             [("refund", {"order_id": "7"})],
         )
+
+        assert isinstance(agent, StrandsAgent)
 
         session = runtime.sessions().new("owned-session")
 
@@ -578,6 +597,7 @@ async def test_visible_tools_are_isolated_between_users(
             [("refund", {"order_id": "7"})],
             shown,
         )
+        assert isinstance(agent, StrandsAgent)
 
         await execute(
             runtime,
