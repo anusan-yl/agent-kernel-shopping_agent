@@ -137,6 +137,14 @@ class Trace(BaseTrace):
             return self._instance.claude()
         return None
 
+    def strands(self) -> Runner | None:
+        """
+        Return the configured provider's Strands runner.
+        """
+        if self._instance is not None:
+            return self._instance.strands()
+        return None
+
     def openai_realtime(self) -> type[RealtimeRunner] | None:
         """
         Returns the configured provider's traced OpenAI realtime runner class, or None when there is none.

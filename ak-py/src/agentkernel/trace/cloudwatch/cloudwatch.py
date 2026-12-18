@@ -254,6 +254,14 @@ class CloudWatch(BaseTrace):
 
         return CloudWatchClaudeRunner(self)
 
+    def strands(self) -> Runner:
+        """
+        Return the CloudWatch Strands runner.
+        """
+        from .strands import CloudWatchStrandsRunner
+
+        return CloudWatchStrandsRunner(self)
+
     def openai_realtime(self) -> type[RealtimeRunner]:
         """
         Returns the CloudWatch OpenAI realtime runner class.

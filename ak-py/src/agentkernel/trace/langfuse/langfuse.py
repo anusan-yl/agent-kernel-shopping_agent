@@ -148,6 +148,14 @@ class LangFuse(BaseTrace):
 
         return LangFuseClaudeRunner(self._client)
 
+    def strands(self) -> Runner:
+        """
+        Return the Langfuse Strands runner.
+        """
+        from .strands import LangFuseStrandsRunner
+
+        return LangFuseStrandsRunner(self._client)
+
     def openai_realtime(self) -> type[RealtimeRunner]:
         """
         Returns the Langfuse OpenAI realtime runner class.

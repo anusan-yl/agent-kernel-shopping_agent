@@ -111,6 +111,12 @@ class Logfire(BaseTrace):
 
         return LogfireClaudeRunner()
 
+    def strands(self) -> Runner:
+        """Return the Logfire Strands runner."""
+        from .strands import LogfireStrandsRunner
+
+        return LogfireStrandsRunner()
+
     def openai_realtime(self) -> type[RealtimeRunner]:
         """
         Returns the Logfire OpenAI realtime runner class.

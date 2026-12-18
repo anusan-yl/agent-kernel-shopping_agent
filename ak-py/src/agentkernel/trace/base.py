@@ -169,6 +169,12 @@ class BaseTrace(ABC):
         """
         raise NotImplementedError
 
+    def strands(self) -> Runner:
+        """
+        Initialize Strands Agents SDK instrumentation.
+        """
+        raise NotImplementedError
+
     def openai_realtime(self) -> type[RealtimeRunner] | None:
         """
         The traced realtime runner class for OpenAI Agents SDK agents, built with no arguments once per call.

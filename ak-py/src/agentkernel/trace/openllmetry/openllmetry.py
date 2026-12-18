@@ -196,6 +196,12 @@ class OpenLLMetry(BaseTrace):
 
         return OpenLLMetryClaudeRunner()
 
+    def strands(self) -> Runner:
+        """Return the OpenLLMetry Strands runner."""
+        from .strands import OpenLLMetryStrandsRunner
+
+        return OpenLLMetryStrandsRunner()
+
     def openai_realtime(self) -> type[RealtimeRunner]:
         """
         Returns the OpenLLMetry OpenAI realtime runner class.

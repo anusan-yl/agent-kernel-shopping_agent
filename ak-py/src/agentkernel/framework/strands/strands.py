@@ -49,6 +49,7 @@ from ...core.paused_run import (
     PausedRunState,
 )
 from ...core.util.error_util import user_facing_error_message
+from ...trace import Trace
 
 FRAMEWORK = "strands"
 
@@ -1219,7 +1220,12 @@ class StrandsModule(Module):
         if runner is not None:
             self.runner = runner
         elif AKConfig.get().trace.enabled:
-            raise NotImplementedError("Strands tracing is not supported yet")
+            traced_runner = Trace.get().strands()
+
+            if not isinstance(traced_runner, StrandsRunner):
+                raise TypeError("The configured tracer must return a StrandsRunner")
+
+            self.runner = traced_runner
         else:
             self.runner = StrandsRunner()
 

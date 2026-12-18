@@ -15,7 +15,7 @@ from strands.models.model import Model
 from strands.types.content import ContentBlock
 from strands.types.tools import ToolContext as StrandsToolContext
 
-from agentkernel.core import Principal, Runtime, Session, ToolContext, ToolFilter, AccessLevel
+from agentkernel.core import AccessLevel, Principal, Runtime, Session, ToolContext, ToolFilter
 from agentkernel.core.builder import SessionStoreBuilder
 from agentkernel.core.event import (
     MessageEnd,
@@ -24,7 +24,7 @@ from agentkernel.core.event import (
     RunPaused,
     TextDelta,
 )
-from agentkernel.core.model import AgentPausedReplyAny, AgentReplyAny, AgentReplyText, AgentRequestText, ResumeDecision, AgentRequest
+from agentkernel.core.model import AgentPausedReplyAny, AgentReplyAny, AgentReplyText, AgentRequest, AgentRequestText, ResumeDecision
 from agentkernel.core.paused_run import PausedRunState
 from agentkernel.core.session.in_memory import InMemorySessionStore
 from agentkernel.core.tool import SystemToolFactory
@@ -186,18 +186,29 @@ class TestStrandsModule:
             registry_wide=False,
         )
 
-    def test_unsupported_tracing(self, runtime, monkeypatch):
+    def test_tracing_selects_configured_runner(
+        self,
+        runtime,
+        monkeypatch,
+    ):
         monkeypatch.setattr(
             adapter,
             "AKConfig",
             SimpleNamespace(get=lambda: SimpleNamespace(trace=SimpleNamespace(enabled=True))),
         )
 
-        with pytest.raises(
-            NotImplementedError,
-            match="tracing is not supported",
-        ):
-            StrandsModule([make_spec()])
+        runner = StrandsRunner()
+        tracer = SimpleNamespace(strands=Mock(return_value=runner))
+        factory = Mock(return_value=tracer)
+
+        monkeypatch.setattr(adapter.Trace, "get", factory)
+
+        module = StrandsModule([make_spec()])
+
+        assert module.runner is runner
+
+        factory.assert_called_once_with()
+        tracer.strands.assert_called_once_with()
 
 
 class TestStrandsRunOptions:
