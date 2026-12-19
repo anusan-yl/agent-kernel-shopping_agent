@@ -444,6 +444,68 @@ uv run python my_agent.py
 ```
 
 </TabItem>
+<TabItem value="strands" label="Strands Agents SDK">
+
+## Strands Agents SDK Quick Start
+
+### 1. Install
+
+```bash
+uv add "agentkernel[strands]"
+```
+
+### 2. Configure Your Model Provider
+
+This example uses Amazon Bedrock. Configure AWS credentials with
+permission to invoke your selected model, then set:
+
+```bash
+export AWS_DEFAULT_REGION="<your-aws-region>"
+export STRANDS_MODEL_ID="<your-bedrock-model-or-inference-profile-id>"
+```
+
+### 3. Create Your Agent
+
+Create `app.py`:
+
+```python
+import os
+
+from agentkernel.cli import CLI
+from agentkernel.strands import StrandsAgentSpec, StrandsModule
+from strands.models import BedrockModel
+
+
+def create_model() -> BedrockModel:
+    return BedrockModel(model_id=os.environ["STRANDS_MODEL_ID"])
+
+
+assistant = StrandsAgentSpec(
+    name="assistant",
+    description="A helpful AI assistant.",
+    model_factory=create_model,
+    system_prompt="You are a helpful AI assistant. Give concise and accurate answers.",
+)
+
+StrandsModule([assistant])
+
+if __name__ == "__main__":
+    CLI.main()
+```
+
+OAK calls the model factory for each execution and restores the
+agent's conversation snapshot from the current OAK session.
+
+### 4. Run
+
+```bash
+uv run python app.py
+```
+
+For a complete example with tool calling, see
+[the Strands CLI example](https://github.com/open-agent-kernel/agent-kernel/tree/develop/examples/cli/strands).
+
+</TabItem>
 </Tabs>
 
 ## Testing Your Agent
@@ -478,7 +540,7 @@ Every OAK application follows this pattern:
 
 ```mermaid
 graph TB
-    A[Framework Agent<br/>OpenAI/CrewAI/LangGraph/ADK/Smolagents] --> B[Module<br/>OpenAIModule/CrewAIModule/etc]
+    A[Framework Agent<br/>OpenAI/CrewAI/LangGraph/ADK/Smolagents/Strands] --> B[Module<br/>OpenAIModule/CrewAIModule/etc]
     B --> C[Runtime<br/>Global Registry]
     C --> D[Execution<br/>CLI/API/Lambda]
     

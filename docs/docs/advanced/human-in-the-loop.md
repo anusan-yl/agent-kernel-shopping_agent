@@ -49,9 +49,24 @@ def issue_refund(order_id: str) -> str:                                # Claude 
 tools = ClaudeToolBuilder.bind([issue_refund], needs_approval=True)
 ```
 
-Six frameworks can pause: **OpenAI Agents SDK**, **LangGraph**, **Pydantic AI**, **Google ADK**,
-**Microsoft Agent Framework** and the **Claude Agent SDK**. CrewAI and smolagents cannot, and say so
-rather than pretending — their runners report `supports_pause = False`.
+```python
+from strands import tool                     # Strands Agents SDK
+from strands.types.tools import ToolContext
+
+@tool(context=True)
+def issue_refund(order_id: str, tool_context: ToolContext) -> str:
+    """Ask for refund approval."""
+    answer = tool_context.interrupt("refund_approval", reason=f"Refund {order_id}?")
+    ...
+```
+
+Strands tools interpret the interruption response themselves.
+See [Strands](../frameworks/strands.md#human-in-the-loop) for tool registration
+and a complete example.
+
+Seven frameworks can pause: **OpenAI Agents SDK**, **LangGraph**, **Pydantic AI**, **Google ADK**,
+**Microsoft Agent Framework**, **Claude Agent SDK** and **Strands Agents SDK**.
+CrewAI and smolagents cannot, and say so rather than pretending — their runners report `supports_pause = False`.
 
 Two of them need one more line of setup, because the pause is part of the agent's own declaration
 rather than something OAK can switch on: Pydantic AI needs `DeferredToolRequests` among its
@@ -114,8 +129,8 @@ A decision carries up to three things:
 | `message` | the human's own words — a free-text answer, or the reason for a refusal |
 | `payload` | a structured answer: the option chosen, overridden arguments. **Any JSON value**, not just an object |
 
-`status` is required for `tool_call` and `confirmation`, and ignored for `input_required` — a
-question asking for a value has nothing to approve.
+`status` is required for `tool_call` and `confirmation`.
+For `input_required`, supply the value expected by the framework.
 
 **A failed resume keeps the pause.** If the framework call fails — a model timeout, a network
 blip — the record stays where it was, so sending the same decisions again picks up from the pause
@@ -128,10 +143,10 @@ fresh run. The same applies when the agent is no longer registered at all.
 
 ### Why `cancelled` is not `denied`
 
-`denied` means a person said no. `cancelled` means **nobody decided** — a timeout, a closed tab, a
-shift ending. Only LangGraph carries that distinction natively; on the others OAK supplies
-wording that reads as *undecided* rather than refused, so the agent does not report a refusal that
-never happened.
+`denied` means a person said no. `cancelled` means **nobody decided** —
+a timeout, a closed tab, or a shift ending. Depending on the framework,
+the distinction is passed as a status value, expressed through wording,
+or treated as the same outcome.
 
 **One exception, and it is ADK's doing rather than a choice:** on an ADK *confirmation* the wording
 never reaches the model, because ADK consumes the response and writes its own for the original call.
@@ -219,13 +234,13 @@ Three limits worth knowing, none of them hidden:
 The frameworks genuinely differ, and OAK does not paper over it. A rejection is raised
 where it can still reach you, rather than being flattened into "something went wrong".
 
-| | OpenAI | LangGraph | Pydantic AI | Google ADK | Microsoft Agent Framework | Claude Agent SDK |
-|---|---|---|---|---|---|---|
-| A structured `payload` | **rejected** | yes | on an approval, an **object** only | on a confirmation, **rejected** | **rejected** | on an approval, an **object** only |
-| A `prompt` beside a decision | **rejected** | yes | yes | **rejected** | **rejected** | **rejected** |
-| A second pause in one session | **appends** | replaces | replaces | replaces | replaces | replaces |
-| `cancelled` distinguishable from `denied` | yes | yes | yes | **no, on a confirmation** | **no** | yes |
-| Detects a stale resume | **no** | n/a — re-pauses | yes, refuses | no | yes, refuses | yes, refuses |
+| | OpenAI | LangGraph | Pydantic AI | Google ADK | Microsoft Agent Framework | Claude Agent SDK | Strands Agents SDK |
+|---|---|---|---|---|---|---|---|
+| A structured `payload` | **rejected** | yes | on an approval, an **object** only | on a confirmation, **rejected** | **rejected** | on an approval, an **object** only | yes; cannot be combined with `status` |
+| A `prompt` beside a decision | **rejected** | yes | yes | **rejected** | **rejected** | **rejected** | **rejected** |
+| A second pause in one session | **appends** | replaces | replaces | replaces | replaces | replaces | one per agent; a re-pause replaces the run it resumes |
+| `cancelled` distinguishable from `denied` | yes | yes | yes | **no, on a confirmation** | **no** | yes | yes; forwarded to the tool |
+| Detects a stale resume | **no** | n/a — re-pauses | yes, refuses | no | yes, refuses | yes, refuses | yes after the stored record is cleared; concurrent resumes are not coordinated |
 
 Replacement stops at the framework boundary. One session can be shared by agents on different
 frameworks — you send the session id and name the agent per request — so a LangGraph question never
@@ -272,6 +287,17 @@ else, so a payload is refused, and both `denied` and `cancelled` reach the model
 user" — the human's `message` has no channel there. A prompt beside the decisions is refused too: MAF would
 place it between the tool calls and their results, an order model APIs reject. A new prompt while a pause
 is outstanding is refused, naming the run to resume, because MAF would otherwise drop the pending calls.
+
+**Strands interrupts are recorded as `input_required`.** A decision
+for a Strands interrupt forwards one value: `status` if supplied,
+otherwise `payload`, otherwise `message`. Combining status and payload
+is rejected. The native tool interprets the value; OAK does not turn
+a denial into a tool refusal automatically.
+
+Strands supports partial decisions and may pause again for the
+remaining interruptions. Resuming creates a fresh native agent from
+the interrupted snapshot. Retrying after a failure can repeat external
+tool side effects; those effects are not rolled back.
 
 ## Streaming
 

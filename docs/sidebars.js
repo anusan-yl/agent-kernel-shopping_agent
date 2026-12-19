@@ -60,6 +60,7 @@ const sidebars = {
         'frameworks/pydantic-ai',
         'frameworks/claude-agent-sdk',
         'frameworks/microsoft-agents',
+        'frameworks/strands',
         'frameworks/multi-framework',
       ],
     },

@@ -8,14 +8,14 @@ Open Agent Kernel (OAK) is a lightweight **AI agent runtime** and adapter layer 
 ## Features
 
 - **Unified API**: Common abstractions (Agent, Runner, Session, Module, Runtime) across frameworks
-- **Multi-Framework Support**: OpenAI Agents SDK, CrewAI, LangGraph, Google ADK, Smolagents, Pydantic AI, Microsoft Agent Framework, and the Claude Agent SDK
+- **Multi-Framework Support**: OpenAI Agents SDK, CrewAI, LangGraph, Google ADK, Smolagents, Pydantic AI, Microsoft Agent Framework, Claude Agent SDK and Strands Agents SDK
 - **Session Management**: Built-in session abstraction with pluggable storage backends
 - **Knowledge Bases**: Unified, capability-declaring `KnowledgeBase` interface with ChromaDB, Neo4j, Starburst/Trino and Open Knowledge Format bundle (local directory or S3) backends via `KnowledgeBuilder`
 - **Sandbox**: Execute agent-generated code and shell commands in an isolated, permission-bounded environment with pluggable providers (`local_subprocess`, `docker`, `kubernetes`, `e2b`, `daytona`, `ec2_ssm`, `boxd`), workload profiles, policy enforcement, per-user identity, and a queue-decoupled broker for long-running executions
 - **Identity and Access**: One configured identity provider (any OIDC issuer such as Auth0, Keycloak or Okta, Amazon Cognito, Microsoft Entra ID, Firebase, a static credential map, or your own by dotted path) authenticates every surface; tools, hooks, threads and scheduled tasks see the same `Principal`, and a role mapper derives roles from groups and claims. An optional `authorization` block grants principals a level on agents, so a caller runs and is listed only the agents it is granted or may see, with the grants written in the block or held by a policy engine (Casbin, OpenFGA, or any decision point that speaks AuthZEN). A tool calls another service as the caller with a token exchanged for it (OAuth 2.0 Token Exchange)
 - **Secret Resolution**: `SecretManager` resolves API keys and passwords environment-first, falling back to a pluggable provider (`env`, `aws_ssm` for AWS SSM Parameter Store, `kubernetes` for Kubernetes Secrets mounted into the pod, or your own) with a TTL'd process cache
 - **Scheduled Tasks**: Deferred and recurring chat execution (`schedule.at`/`schedule.cron`) with a management REST API, five agent-facing tools, and pluggable provider (`local`, `eventbridge`) and store (`in_memory`, `redis`, `valkey`, `dynamodb`) backends
-- **Human in the Loop**: Pause a run for a person's approval or answer and resume from their decision — `status: "PAUSED"` with HTTP 202, a `resume` block carrying `approved`/`denied`/`cancelled` decisions, supported on OpenAI Agents SDK, LangGraph, Pydantic AI, Google ADK and Microsoft Agent Framework over REST, streaming and AG-UI
+- **Human in the Loop**: Pause a run for a person's approval or answer and resume from their decision — `status: "PAUSED"` with HTTP 202, a `resume` block carrying decisions, supported on OpenAI Agents SDK, LangGraph, Pydantic AI, Google ADK, Microsoft Agent Framework, Claude Agent SDK and Strands Agents SDK over REST, streaming and AG-UI. Accepted decision fields depend on the framework.
 - **Flexible Deployment**: Interactive CLI, REST API, serverless, or containerized deployment — see the "Multi-Cloud Deployment" section below
 - **Pluggable Architecture**: Easy to extend with custom framework adapters
 - **MCP Server**: Built-in Model Context Protocol server for exposing agents as MCP tools and exposing any custom tool
@@ -500,7 +500,7 @@ authorization:
 
 - **Field**: `authorization.static.tools`
 - **Type**: list of `{agent, tiers, allow, deny}`
-- **Description**: The tool policy, one entry per agent. `tiers` maps a tool to the lowest level that is offered it (an unlisted tool is `read`, except the sandbox and schedule tools, `write_kb` and `update_agui_state`, which declare `write`); `allow`, when set, is the only tools the agent offers; `deny` wins over `allow`. The decision is published for each run (`ToolContext.get().access_level`, `Session.get_tool_filter()`) and narrows the tools and skills the catalog and A2A cards list. A call to a denied tool is not run on any supported framework (the OpenAI Agents SDK, Pydantic AI, Microsoft Agent Framework, the Claude Agent SDK, Google ADK, CrewAI, LangGraph and smolagents) or realtime call, and is answered with the reason, except on an OpenAI Agents SDK realtime call, which answers `Tool <name> not found`; on the OpenAI Agents SDK, Pydantic AI, the Claude Agent SDK and Microsoft Agent Framework the tool is also hidden from the model; tools the provider runs are logged, not gated. An agent with tools OAK cannot gate does not load under the block: a LangGraph tool not bound through `LangGraphToolBuilder.bind`, a smolagents code agent on a remote executor, and an OpenAI Agents SDK agent with `mcp_servers`, a handoff that does not hold its agent, or an SDK tool that runs in the process (a local `ShellTool`, `LocalShellTool`, `ApplyPatchTool`, `ComputerTool` or `CustomTool`). A policy naming a tool its agent does not have is a startup error
+- **Description**: The tool policy, one entry per agent. `tiers` maps a tool to the lowest level that is offered it (an unlisted tool is `read`, except the sandbox and schedule tools, `write_kb` and `update_agui_state`, which declare `write`); `allow`, when set, is the only tools the agent offers; `deny` wins over `allow`. The decision is published for each run (`ToolContext.get().access_level`, `Session.get_tool_filter()`) and narrows the tools and skills the catalog and A2A cards list. A call to a denied tool is not run on any supported framework (the OpenAI Agents SDK, Pydantic AI, Microsoft Agent Framework, the Claude Agent SDK, Google ADK, CrewAI, LangGraph, smolagents and Strands Agents SDK) or realtime call, and is answered with the reason, except on an OpenAI Agents SDK realtime call, which answers `Tool <name> not found`; on the OpenAI Agents SDK, Pydantic AI, the Claude Agent SDK, Microsoft Agent Framework and Strands Agents SDK the tool definition is also hidden from the model; tools the provider runs are logged, not gated. An agent with tools OAK cannot gate does not load under the block: a LangGraph tool not bound through `LangGraphToolBuilder.bind`, a smolagents code agent on a remote executor, and an OpenAI Agents SDK agent with `mcp_servers`, a handoff that does not hold its agent, or an SDK tool that runs in the process (a local `ShellTool`, `LocalShellTool`, `ApplyPatchTool`, `ComputerTool` or `CustomTool`). A policy naming a tool its agent does not have is a startup error
 - **Environment Variable**: `AK_AUTHORIZATION__STATIC__TOOLS` (a JSON list)
 
 - **Field**: `authorization.casbin.policy`, `authorization.casbin.model`
@@ -1301,7 +1301,7 @@ start unless the configured stores can serve a run from the runner process.
 `AGUIRequestHandler` refuses to construct without an `identity` block and answers an anonymous request
 with a 401, since AG-UI runs agents on a caller's behalf and has no anonymous mode. Only agents whose runner declares
 `supports_streaming = True` are reachable (currently every built-in adapter: OpenAI Agents SDK, LangGraph, Google ADK,
-Pydantic AI, Microsoft Agent Framework, Claude Agent SDK, CrewAI and Smolagents). See `examples/api/agui`.
+Pydantic AI, Microsoft Agent Framework, Claude Agent SDK, CrewAI, Smolagents and Strands Agents SDK). See `examples/api/agui`.
 
 - **Agents reachable**: every streaming-capable agent, unless its descriptor's `surfaces` leaves `agui` out (see
   [Agent Registry Configuration](#agent-registry-configuration)). The `agui.agents` list and `AK_AGUI__AGENTS`
@@ -2248,6 +2248,7 @@ Sessions maintain state across agent interactions. Framework adapters manage the
 - `"pydanticai"` — Pydantic AI session data (message history)
 - `"maf"` — Microsoft Agent Framework session data (`AgentSession` snapshot)
 - `"claude"` — Claude Agent SDK session data (each agent's Claude session id and transcript)
+- `"strands"` — Strands Agents SDK session data (per-agent conversation and native-state snapshots)
 
 Access the session in your runner:
 

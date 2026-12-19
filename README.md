@@ -41,7 +41,7 @@ Agent frameworks are good at defining an agent: its prompt, its tools and its ha
 
 OAK is that layer. You keep writing agents in the framework you already use and register them with an OAK module. The runtime supplies the rest.
 
-- **Framework-agnostic.** Agents built with OpenAI Agents SDK, LangGraph, CrewAI, Google ADK, Smolagents, Pydantic AI, Microsoft Agent Framework and Claude Agent SDK run on the same runtime, and agents from different frameworks can run side by side.
+- **Framework-agnostic.** Agents built with OpenAI Agents SDK, LangGraph, CrewAI, Google ADK, Smolagents, Pydantic AI, Microsoft Agent Framework, Claude Agent SDK and Strands Agents SDK run on the same runtime, and agents from different frameworks can run side by side.
 - **Cloud-agnostic.** The same agent code runs as a local CLI, a REST container, on AWS Lambda or ECS, Azure Container Apps, GCP Cloud Run, or any Kubernetes cluster.
 - **Configured, not coded.** Session stores, guardrails, identity, secrets, tracing and sandboxing are switched on in `config.yaml` or through `AK_` environment variables.
 - **Open.** Apache 2.0 licensed, with MCP, A2A, AG-UI and A2UI support built in.
@@ -110,7 +110,7 @@ Every agent request passes through six stages, and each one is switched on with 
 
 | Stage | What OAK provides | Docs |
 |---|---|---|
-| **Build** | Adapters for OpenAI Agents SDK, LangGraph, CrewAI, Google ADK, Smolagents, Pydantic AI, Microsoft Agent Framework and Claude Agent SDK, including several in one runtime. Tools written once and bound to any framework, pre and post execution hooks, multi-agent patterns, and image and file input | [Frameworks](https://openagentkernel.ai/docs/frameworks/overview), [Tools](https://openagentkernel.ai/docs/core-concepts/tools), [Hooks](https://openagentkernel.ai/docs/integrations/hooks), [Multi-agent](https://openagentkernel.ai/docs/advanced/multi-agent), [Multimodal](https://openagentkernel.ai/docs/advanced/multimodal) |
+| **Build** | Adapters for OpenAI Agents SDK, LangGraph, CrewAI, Google ADK, Smolagents, Pydantic AI, Microsoft Agent Framework, Claude Agent SDK and Strands Agents SDK including several in one runtime. Tools written once and bound to any framework, pre and post execution hooks, multi-agent patterns, and image and file input | [Frameworks](https://openagentkernel.ai/docs/frameworks/overview), [Tools](https://openagentkernel.ai/docs/core-concepts/tools), [Hooks](https://openagentkernel.ai/docs/integrations/hooks), [Multi-agent](https://openagentkernel.ai/docs/advanced/multi-agent), [Multimodal](https://openagentkernel.ai/docs/advanced/multimodal) |
 | **Connect** | An interactive CLI, a REST API with SSE streaming and WebSocket delivery. An agent catalog, A2A cards and MCP tools built from one descriptor per agent. MCP and A2A servers, AG-UI event streaming and A2UI generative UI documents. Slack, WhatsApp, Microsoft Teams, Telegram, Gmail, Messenger and Instagram, plus LiveKit voice for OpenAI Agents SDK and Google ADK agents | [REST API](https://openagentkernel.ai/docs/api/rest-api), [MCP](https://openagentkernel.ai/docs/api/mcp-server), [A2A](https://openagentkernel.ai/docs/api/a2a-server), [AG-UI](https://openagentkernel.ai/docs/api/agui-server), [A2UI](https://openagentkernel.ai/docs/advanced/a2ui), [Integrations](https://openagentkernel.ai/docs/integrations/overview) |
 | **Remember** | Pluggable session stores, persistent conversation threads, and request-scoped and session-scoped caches. ChromaDB, Neo4j, Starburst Galaxy and Open Knowledge Format bundles behind one `KnowledgeBase` interface | [Sessions](https://openagentkernel.ai/docs/core-concepts/session), [Memory backends](https://openagentkernel.ai/docs/core-concepts/memory-backends), [Threads](https://openagentkernel.ai/docs/advanced/threads), [Knowledge bases](https://openagentkernel.ai/docs/advanced/knowledge-bases) |
 | **Guard** | Input and output guardrails, one identity provider for every surface, grants that decide which agents each caller may run and see and which of their tools, written in configuration or held by a policy engine you already run, the caller's token kept for the run and exchanged so a tool can call another service as them, secret resolution from a managed store, runs that pause for a person's approval or answer, and sandboxed code execution | [Guardrails](https://openagentkernel.ai/docs/advanced/guardrails), [Identity](https://openagentkernel.ai/docs/advanced/identity-and-access), [Secrets](https://openagentkernel.ai/docs/advanced/secrets), [Human in the loop](https://openagentkernel.ai/docs/advanced/human-in-the-loop), [Sandbox](https://openagentkernel.ai/docs/advanced/sandbox) |
@@ -173,6 +173,7 @@ flowchart TB
         f2["LangGraph"] ~~~ f6["Pydantic AI"]
         f3["CrewAI"] ~~~ f7["Microsoft Agent Framework"]
         f4["Google ADK"] ~~~ f8["Claude Agent SDK"]
+        f9["Strands Agents SDK"]
     end
 
     subgraph targets["Runs on"]

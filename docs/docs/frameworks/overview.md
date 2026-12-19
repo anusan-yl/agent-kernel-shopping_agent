@@ -18,6 +18,7 @@ graph LR
     A --> G[Pydantic AI]
     A --> H[Claude Agent SDK]
     A --> M[Microsoft Agent Framework]
+    A --> S[Strands Agents SDK]
     
     style A fill:#FF5E32,stroke:#fff,stroke-width:2px,color:#02284F
 ```
@@ -34,21 +35,26 @@ graph LR
 | **Pydantic AI** | Multi-provider apps, provider failover, typed structured output | Low | Yes |
 | **Claude Agent SDK** | Agents that work a filesystem and shell with the Claude Code harness | Medium | Yes |
 | **Microsoft Agent Framework** | Conversational agents in Microsoft ecosystem | Medium | Yes |
+| **Strands Agents SDK** | Model-driven agents with native tools and state management | Low | Multiple agents; no automatic delegation |
 
 ## Capability Matrix
 
 Not every OAK capability is available on every framework:
 
-| Capability | OpenAI Agents | CrewAI | LangGraph | Google ADK | Smolagents | Pydantic AI | MAF | Claude Agent SDK |
-|------------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Token streaming (a streaming `execution.mode`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Structured output (`AgentReplyAny`) | ✅ `output_type` | ✅ module-level `output_pydantic`/`output_json` | ✅ `response_format` | ✅ `output_schema` | ✅ dict/Pydantic `final_answer` | ✅ `output_type` | ✅ `options["response_format"]` | ✅ `output_format` |
-| Portable tools (`ToolBuilder`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Multimodal attachments | ✅ | ✅* | ✅* | ✅ | ✅* | ✅* | ✅* | ✅* |
-| Hooks / guardrails / sessions / deployments | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Native multi-provider models | ⚠️ OpenAI-first | via LiteLLM | via LangChain | via LiteLLM | via LiteLLM | ✅ many providers + `FallbackModel` | ✅ Provider packages | ❌ Claude only (Anthropic, Bedrock, Vertex, Foundry) |
+| Capability | OpenAI Agents | CrewAI | LangGraph | Google ADK | Smolagents | Pydantic AI | MAF | Claude Agent SDK | Strands Agents SDK |
+|------------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Token streaming (a streaming `execution.mode`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Structured output (`AgentReplyAny`) | ✅ `output_type` | ✅ module-level `output_pydantic`/`output_json` | ✅ `response_format` | ✅ `output_schema` | ✅ dict/Pydantic `final_answer` | ✅ `output_type` | ✅ `options["response_format"]` | ✅ `output_format` | ✅ `structured_output_model` |
+| Portable tools (`ToolBuilder`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Multimodal attachments | ✅ | ✅* | ✅* | ✅ | ✅* | ✅* | ✅* | ✅* | ✅ Base64 images/documents; model-dependent |
+| Hooks / guardrails / sessions / deployments | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ OAK hooks, session snapshots and deployments; native agent hooks are not configurable |
+| Native multi-provider models | ⚠️ OpenAI-first | via LiteLLM | via LangChain | via LiteLLM | via LiteLLM | ✅ many providers + `FallbackModel` | ✅ Provider packages | ❌ Claude only (Anthropic, Bedrock, Vertex, Foundry) | ✅ Native model providers |
 
 \* Multimodal preprocessing (the attachment pre-hook and `analyze_attachments` tool) is framework-agnostic; direct image/file input via the REST API is currently documented for OpenAI Agents SDK and Google ADK.
+
+Strands accepts direct base64 image and document requests.
+Supported formats and size limits depend on the selected model provider.
+Attachment URLs are not supported by the Strands adapter.
 
 ## Choosing a Framework
 
@@ -116,6 +122,14 @@ Not every OAK capability is available on every framework:
 
 [Learn more →](./microsoft-agents)
 
+### Strands Agents SDK
+- Model-driven agent execution
+- Native tool calling and multiple model providers
+- Snapshot-based conversation and state management
+- Text streaming and native human-in-the-loop interrupts
+
+[Learn more →](./strands)
+
 ## Migration Between Frameworks
 
 OAK makes it easy to migrate:
@@ -152,11 +166,13 @@ from agentkernel.openai import OpenAIToolBuilder
 from agentkernel.crewai import CrewAIToolBuilder
 from agentkernel.smolagents import SmolagentsToolBuilder
 from agentkernel.maf import MAFToolBuilder
+from agentkernel.strands import StrandsToolBuilder
 
 openai_tools = OpenAIToolBuilder.bind([get_weather])
 crewai_tools = CrewAIToolBuilder.bind([get_weather])
 smolagents_tools = SmolagentsToolBuilder.bind([get_weather])
 maf_tools = MAFToolBuilder.bind([get_weather])
+strands_tools = StrandsToolBuilder.bind([get_weather])
 ```
 
 [Learn more about Tools →](../core-concepts/tools)

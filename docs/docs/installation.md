@@ -89,6 +89,18 @@ The `claude-agent-sdk` wheel bundles the Claude Code CLI it drives (no Node.js n
 authenticated with `ANTHROPIC_API_KEY` or a cloud provider (Bedrock, Vertex, Foundry). See
 [Claude Agent SDK](./frameworks/claude-agent-sdk.md).
 
+### Strands Agents SDK
+
+```bash
+uv add "agentkernel[strands]"
+```
+
+Configure credentials for your selected Strands model provider.
+For Amazon Bedrock, configure AWS credentials, a region and a model
+or inference profile that supports the required capabilities.
+
+See [Strands Agents SDK](./frameworks/strands.md).
+
 ### Multiple Frameworks
 
 You can install support for multiple frameworks at once:
@@ -177,7 +189,7 @@ uv add "agentkernel[cli]"
 Install everything (all frameworks and cloud providers):
 
 ```bash
-uv add "agentkernel[openai,crewai,langgraph,adk,smolagents,pydanticai,maf,claude,api,aws,azure,gcp,cli]"
+uv add "agentkernel[openai,crewai,langgraph,adk,smolagents,pydanticai,maf,claude,strands,api,aws,azure,gcp,cli]"
 ```
 
 ## Virtual Environment Setup
