@@ -73,6 +73,8 @@ e2e:
     - type: cli
       path: examples/cli/claude-run-options
     - type: cli
+      path: examples/cli/strands
+    - type: cli
       path: examples/cli/custom-evaluator
     - type: cli
       path: examples/cli/opik-evaluator

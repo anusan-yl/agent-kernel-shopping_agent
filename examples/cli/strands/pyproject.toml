@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "agentkernel[cli,strands]>=0.10.2",
-    "botocore[crt]>=1.45.3",
+    "strands-agents[openai]",
 ]
 
 [dependency-groups]

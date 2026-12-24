@@ -1,11 +1,11 @@
 import logging
-import os
 
 from agentkernel.cli import CLI
 from agentkernel.core import ToolContext
 from agentkernel.strands import StrandsAgentSpec, StrandsModule, StrandsToolBuilder
+from strands.models.openai import OpenAIModel
 
-from strands.models import BedrockModel
+MODEL = "gpt-6-luna"
 
 
 def get_weather(city: str) -> str:
@@ -19,8 +19,8 @@ def get_weather(city: str) -> str:
     return f"Cannot find weather for {city}."
 
 
-def create_model() -> BedrockModel:
-    return BedrockModel(model_id=os.environ["STRANDS_MODEL_ID"])
+def create_model() -> OpenAIModel:
+    return OpenAIModel(model_id=MODEL)
 
 
 general_agent = StrandsAgentSpec(

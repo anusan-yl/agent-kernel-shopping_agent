@@ -8,21 +8,15 @@ The weather tool returns example data; it does not call a weather service.
 
 ## Model provider
 
-This demo uses Amazon Bedrock.
+This demo uses OpenAI through the native Strands OpenAI model provider.
 
-Configure AWS credentials and a region using your normal AWS configuration.
-The credentials must have permission to invoke the selected model.
-
-Configure your AWS region and a Bedrock model ID or inference profile ID
-available to your account:
+Configure your OpenAI API key:
 
 ```bash
-export AWS_DEFAULT_REGION="<your-aws-region>"
-export STRANDS_MODEL_ID="<your-bedrock-model-or-inference-profile-id>"
+export OPENAI_API_KEY="your-api-key"
 ```
 
-The selected model must support tool calling through the Bedrock
-Converse API.
+The demo uses `gpt-6-luna`, consistent with the other CLI framework examples.
 
 ## Running
 
@@ -54,13 +48,13 @@ Example questions:
 
 ## Tests
 
-With the same AWS credentials and model configuration:
+With the OpenAI API key configured:
 
 ```bash
 uv run --no-sync pytest -s
 ```
 
-These tests call Amazon Bedrock and may incur model usage charges.
+These tests call OpenAI and may incur model usage charges.
 
 ## Session behavior
 
