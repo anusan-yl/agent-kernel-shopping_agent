@@ -3,7 +3,7 @@ name: ak-dev-new-framework-integration
 description: >
   Step-by-step guide for adding a new agent framework adapter to Open Agent Kernel (OAK). Use this
   skill when you need to integrate a new agent framework (beyond OpenAI, CrewAI, LangGraph, Google
-  ADK, Smolagents, Pydantic AI, Microsoft Agent Framework, Claude Agent SDK).
+  ADK, Smolagents, Pydantic AI, Microsoft Agent Framework, Claude Agent SDK, Strands Agents SDK).
 license: Apache-2.0
 metadata:
   author: yaalalabs

@@ -216,3 +216,7 @@ Reference file of `ak-dev-testing-conventions`: one row per test file under `ak-
 | `test_trace_fetch.py` | `Trace.fetch_spans` / `fetch_traces` models and fetchers: `FetchedTrace` grouping (root, usage), `SpanStatus` mapping per provider, `TraceQuery` window defaults/validation, strict `matches` and empty-filter rejection, `OTelSpanClassifier` kind/IO/session/usage reads, keyword-vs-`query` arguments, the shared `TraceFetcher` paging (span identity is `(trace_id, span_id)`, newest `limit` kept, cursor stop rules, time-window pages sized past the re-read boundary), and the Langfuse, Logfire, Traceloop and CloudWatch request translation and span mapping against fake clients |
 | `test_trace_fetch_contract.py` | The reusable `TraceFetchContract` (`trace/testing.py`) run against an in-memory tracer and the Langfuse and Traceloop fetchers behind fake APIs |
 | `test_trace_langfuse_flush.py` | Every Langfuse traced runner flushes after a successful and a failed run, only on Lambda, and a failing flush is logged rather than raised |
+| `test_strands_runner.py` | Strands runner execution, streaming, session isolation, structured output and HITL pause/resume. |
+| `test_tool_strands.py` | Strands tool binding, option validation, synchronous and asynchronous tool execution. |
+| `test_tool_gates_strands.py` | Runtime tool authorization, permission validation and user isolation. |
+| `test_trace_strands.py` | Strands tracing, session propagation, pause/resume and tracing provider integration. |
