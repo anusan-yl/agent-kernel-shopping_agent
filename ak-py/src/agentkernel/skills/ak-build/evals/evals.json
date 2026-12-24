@@ -272,6 +272,36 @@
         "# Second module"
       ],
       "description": "New agents must be added to the existing Module, not a new one"
+    },
+    {
+      "id": "build-tool-strands",
+      "name": "Add a tool to a Strands project",
+      "input": "My project uses StrandsAgentSpec and StrandsModule. Add a lookup_order tool to the existing support agent and preserve its existing tools.",
+      "expected_outputs": [
+        "StrandsAgentSpec(",
+        "StrandsToolBuilder.bind",
+        "lookup_order",
+        "existing_tool_1"
+      ],
+      "must_not_contain": [
+        "OpenAIToolBuilder",
+        "ClaudeToolBuilder",
+        "agent.tools ="
+      ]
+    },
+    {
+      "id": "build-agent-strands",
+      "name": "Add an agent to a Strands project",
+      "input": "Add a support agent to my existing Strands project. Reuse create_model and the existing StrandsModule.",
+      "expected_outputs": [
+        "StrandsAgentSpec(",
+        "model_factory=create_model",
+        "system_prompt="
+      ],
+      "must_not_contain": [
+        "handoffs=",
+        "sub_agents="
+      ]
     }
   ]
 }

@@ -202,6 +202,25 @@
         "agentkernel[",
         ">=0.10.2"
       ]
+    },
+    {
+      "id": "init-strands-cli",
+      "name": "Scaffold Strands CLI project",
+      "input": "Create an Open Agent Kernel CLI project using Strands Agents SDK with Amazon Bedrock.",
+      "expected_outputs": [
+        "StrandsAgentSpec",
+        "StrandsModule([",
+        "StrandsToolBuilder",
+        "model_factory=",
+        "STRANDS_MODEL_ID",
+        "CLI.main()"
+      ],
+     "must_not_contain": [
+      "OpenAIModule",
+      "handoffs=",
+      "sub_agents=",
+      "from strands import Agent"
+    ]
     }
   ]
 }

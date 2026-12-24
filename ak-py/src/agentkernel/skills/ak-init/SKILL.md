@@ -32,6 +32,7 @@ Ask the user the following questions (adapt based on context):
    - **Pydantic AI** (provider-agnostic — native OpenAI/Anthropic/Google/Bedrock/… support with `FallbackModel` failover)
    - **Microsoft Agent Framework** (Microsoft's unified successor to AutoGen and Semantic Kernel — works with any MAF chat client: OpenAI, Azure OpenAI, Anthropic, …)
    - **Claude Agent SDK** (Anthropic's Claude Code harness — built-in file/shell/web tools, subagents; Claude models only, needs `ANTHROPIC_API_KEY` or Bedrock/Vertex; heavier: one CLI process per run)
+   - **Strands Agents SDK** (model-driven agents with native tools, multiple model providers, session snapshots and native interrupts)
 
 2. **Agent purpose**: What should your agent(s) do? (e.g., "customer support bot", "code review assistant", "data analysis agent")
 
@@ -122,6 +123,7 @@ target-version = ["py312"]
 - Pydantic AI framework extra: `pydanticai` (installs the provider-agnostic `pydantic-ai-slim` core only — also add a provider, e.g. `pydantic-ai-slim[openai]`)
 - Microsoft Agent Framework extra: `maf` (installs the provider-agnostic `agent-framework-core` only — also add a provider package, e.g. `agent-framework-openai`)
 - Claude Agent SDK framework extra: `claude` (bundles the Claude Code CLI; no Node.js needed)
+- Strands Agents SDK framework extra: `strands` (configure credentials for the selected model provider)
 - With messaging: add `slack`, `whatsapp`, etc.
 - With session store: add `redis`, `aws` (for DynamoDB), `azure` (for Cosmos DB)
 - With tracing: add `langfuse`, `openllmetry`, `logfire`, or `cloudwatch`
@@ -356,6 +358,43 @@ if __name__ == "__main__":
 
 > **Gotcha (Claude Agent SDK):** Keep `tools=[]`, `setting_sources=[]` and an explicit `permission_mode` for any server deployment: the SDK's defaults give the model Bash and file tools on the host. Each run starts a Claude Code CLI process (~0.5 s, a few hundred MB), so deploy as a container (Lambda needs a container image with raised memory and timeout).
 
+**For Strands Agents SDK framework**:
+
+```python
+import os
+
+from agentkernel.cli import CLI
+from agentkernel.strands import StrandsAgentSpec, StrandsModule, StrandsToolBuilder
+from strands.models import BedrockModel
+
+
+def create_model() -> BedrockModel:
+    return BedrockModel(model_id=os.environ["STRANDS_MODEL_ID"])
+
+
+assistant = StrandsAgentSpec(
+    name="assistant",
+    description="Answers general questions",
+    model_factory=create_model,
+    system_prompt="Answer questions briefly and directly.",
+    tools=StrandsToolBuilder.bind([]),
+)
+
+StrandsModule([assistant])
+
+if __name__ == "__main__":
+    CLI.main()
+```
+
+This example uses Amazon Bedrock. Configure AWS credentials, the AWS region
+and `STRANDS_MODEL_ID` with a model or inference profile available to the
+account. For another provider, replace `create_model` and configure that
+provider's dependencies and credentials.
+
+Use `StrandsAgentSpec`, rather than passing a native Strands `Agent` to
+`StrandsModule`. The adapter creates a fresh native agent for each execution
+and restores its conversation from the OAK session snapshot.
+
 #### Custom tools (tool.py)
 
 ```python
@@ -436,13 +475,27 @@ async def test_basic_response(test_client):
 
 After generating the project, tell the user:
 
-1. Set the required API key as environment variable:
+1. Configure credentials and environment variables for the selected model provider:
    - OpenAI: `export OPENAI_API_KEY=sk-...`
    - Google: `export GOOGLE_API_KEY=...`
+   - Strands with Amazon Bedrock: configure AWS credentials using the
+     standard AWS credential chain, then set:
+     - `export AWS_DEFAULT_REGION="<your-aws-region>"`
+     - `export STRANDS_MODEL_ID="<your-bedrock-model-or-inference-profile-id>"`
+     - The AWS identity must have permission to invoke the selected model.
+   - Strands with another provider: configure that provider's required
+     credentials and dependencies.
 2. Run `chmod +x build.sh && ./build.sh` to set up the environment
 3. Activate: `source .venv/bin/activate`
 4. Run: `python <main-file>.py`
 5. For tests: `uv run pytest`
+
+If an AWS login profile raises a missing dependency error requiring
+`botocore[crt]`, add it to the generated project:
+
+```bash
+uv add "botocore[crt]"
+```
 
 ---
 

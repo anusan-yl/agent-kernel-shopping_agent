@@ -352,6 +352,7 @@ uv add "agentkernel[smolagents]" # For Smolagents
 uv add "agentkernel[pydanticai]" # For Pydantic AI (add a provider, e.g. pydantic-ai-slim[openai])
 uv add "agentkernel[maf]"        # For Microsoft Agent Framework (add a provider, e.g. agent-framework-openai)
 uv add "agentkernel[claude]"     # For Claude Agent SDK (Claude models only; ANTHROPIC_API_KEY or Bedrock/Vertex)
+uv add "agentkernel[strands]"    # For Strands Agents SDK
 ```
 
 Or in `pyproject.toml`:

@@ -148,6 +148,14 @@
         "level:",
         "AK_LOGGING__AK__LEVEL"
       ]
+    },
+    {
+      "id": "debug-import-strands",
+      "name": "Resolve missing Strands dependency",
+      "input": "My Open Agent Kernel project raises ModuleNotFoundError: No module named 'strands'.",
+      "expected_outputs": [
+        "agentkernel[strands]"
+      ]
     }
   ]
 }

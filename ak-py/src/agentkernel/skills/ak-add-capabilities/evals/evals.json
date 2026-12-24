@@ -755,6 +755,35 @@
       "must_not_contain": [
         "ttl:"
       ]
+    },
+    {
+      "id": "cap-hitl-strands",
+      "name": "Add a native Strands interruption",
+      "input": "Add human approval to a native Strands refund tool. Use StrandsAgentSpec.tools and check the decision before performing the refund.",
+      "expected_outputs": [
+        "@tool(context=True)",
+        "tool_context.interrupt(",
+        "approved"
+      ],
+      "must_not_contain": [
+        "needs_approval=True"
+      ]
+    },
+    {
+      "id": "cap-structured-output-strands",
+      "name": "Configure Strands structured output",
+      "input": "Show a complete Strands example that defines a support_agent, assigns its StrandsModule to module, and configures OrderStatus through module.run_options. Define OrderStatus as a Pydantic model and reuse create_model.",
+      "expected_outputs": [
+        "class OrderStatus(BaseModel):",
+        "StrandsAgentSpec(",
+        "module = StrandsModule(",
+        "module.run_options(",
+        "structured_output_model=OrderStatus"
+      ],
+      "must_not_contain": [
+        "output_type=OrderStatus",
+        "output_schema=OrderStatus"
+      ]
     }
   ]
 }

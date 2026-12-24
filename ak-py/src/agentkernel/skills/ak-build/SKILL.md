@@ -30,6 +30,7 @@ Use this skill to add new tools, agents, or handoffs to an existing Open Agent K
    - `from agentkernel.pydanticai import PydanticAIModule` → **Pydantic AI**
    - `from agentkernel.maf import MAFModule` → **Microsoft Agent Framework**
    - `from agentkernel.claude import ClaudeModule` → **Claude Agent SDK**
+   - `from agentkernel.strands import StrandsModule` → **Strands Agents SDK**
 
 2. **Existing agents** — List every agent already defined (names, roles, instructions).
 
@@ -74,6 +75,7 @@ Create the tool function in the project's tool file (usually `tool.py`, or where
 - Tool functions are **plain Python functions** (sync or async) with type annotations and a docstring.
 - Use `ToolContext.get()` **inside** the function body to access session and runtime. Never pass context as a parameter.
 - Use `__` (double underscore) as the nested delimiter in environment variable names (e.g., `AK_REDIS__URL`).
+- For native Strands tools requiring interrupts, use `@tool(context=True)` with the native Strands `ToolContext` parameter. This is separate from OAK's `ToolContext.get()`.
 
 ```python
 from agentkernel.core import ToolContext
@@ -171,7 +173,43 @@ tools = ClaudeToolBuilder.bind([lookup_order, existing_tool_1])
 agent = ClaudeAgentSpec(name="support", description="...", options=ClaudeAgentOptions(...), tools=tools)
 ```
 
-> **Gotcha:** Always add the new tool to the **existing** `bind()` call for that agent. Don't create a second `bind()`.
+**Strands Agents SDK:**
+
+Add the new tool to the existing `StrandsAgentSpec` constructor's binding
+call, before constructing `StrandsModule`:
+
+```python
+from agentkernel.strands import StrandsAgentSpec, StrandsToolBuilder
+
+agent = StrandsAgentSpec(
+    name="support",
+    description="Handles customer support questions",
+    model_factory=create_model,
+    system_prompt="Help customers with order and support questions.",
+    tools=StrandsToolBuilder.bind([lookup_order, existing_tool_1]),
+)
+```
+
+Keep the existing agent's name, description, model factory, instructions
+and tools. Make the change in its original definition before module
+registration; changing the original spec afterward does not update the
+registered agent.
+
+> **Gotcha:** Add new plain Python tools to the existing
+> `bind()` call for that agent. For Strands, already decorated
+> native tools must be included directly in the tools list
+> without binding them again.
+
+For example, when combining plain Python tools with a native
+Strands tool defined in the Human in the Loop section of
+`ak-add-capabilities`:
+
+```python
+tools=[
+    *StrandsToolBuilder.bind([lookup_order]),
+    approve_refund,
+]
+```
 
 ---
 
@@ -292,6 +330,23 @@ support_agent = ClaudeAgentSpec(
 )
 ```
 
+**Strands Agents SDK:**
+
+```python
+from agentkernel.strands import StrandsAgentSpec, StrandsToolBuilder
+
+support_agent = StrandsAgentSpec(
+    name="support",
+    description="Specialist for customer support and order inquiries",
+    model_factory=create_model,
+    system_prompt="Help customers with order lookups and support questions.",
+    tools=StrandsToolBuilder.bind([lookup_order]),
+)
+```
+
+Reuse the project's existing model factory. It must return the selected
+provider's native Strands model.
+
 > **Gotcha (Claude Agent SDK):** Match the existing agents' `tools=[]` / `setting_sources=[]` / `permission_mode` / `verbatim_prompts=True` lockdown; the SDK's defaults give the model Bash and file tools on the host. Tools bound with `ClaudeToolBuilder.bind([...])` are approved automatically; bind sensitive tools with `needs_approval=True` instead, so each call pauses for a human decision.
 
 > **Gotcha (Pydantic AI):** Always pass `name=` (OAK registers by name eagerly; Pydantic AI otherwise infers it lazily at first run) **and** `description=`: it is the default for what an A2A card, an MCP agent tool and the agent catalog say about the agent (the instructions are never published), replaced by a description declared with `Module.describe(agent, description=...)` or `registry.agents.<id>.description`. The provider key for the model string (e.g. `OPENAI_API_KEY`) must be set at import time: Pydantic AI resolves the provider at construction.
@@ -325,11 +380,22 @@ OpenAIModule([triage_agent, math_agent, general_agent])
 OpenAIModule([triage_agent, math_agent, general_agent, support_agent])
 ```
 
-This applies to all frameworks — `LangGraphModule`, `CrewAIModule`, `GoogleADKModule`, `SmolagentsModule`, `PydanticAIModule`, `MAFModule`, `ClaudeModule` work the same way.
+This applies to all frameworks — `LangGraphModule`, `CrewAIModule`, `GoogleADKModule`, `SmolagentsModule`, `PydanticAIModule`, `MAFModule`, `ClaudeModule` and `StrandsModule` work the same way.
 
 #### 4c. Structured Output (Optional)
 
-To make an agent return a typed dict instead of plain text, define a Pydantic model and configure it on the agent (or, for CrewAI, on the module). The runner returns an `AgentReplyAny` whose `content` is the result as a dict; `str(reply)` is the JSON serialization, so text-based consumers (CLI, chat integrations) work unchanged. Applies to non-streaming execution only.
+To make an agent return a typed dict instead of plain text,
+define a Pydantic model and configure it on the agent
+(or, for CrewAI, on the module, and for Strands, through
+`module.run_options()`).
+
+The runner returns an `AgentReplyAny` whose `content` is
+the result as a dict; `str(reply)` is the JSON serialization,
+so text-based consumers work unchanged.
+
+Applies to non-streaming execution only, except for Strands,
+which emits the completed structured result as JSON at the
+end of streaming.
 
 ```python
 from pydantic import BaseModel
@@ -348,6 +414,7 @@ class OrderStatus(BaseModel):
 | Smolagents | No schema parameter — have the agent pass a dict or Pydantic instance to `final_answer` |
 | Pydantic AI | `Agent(..., output_type=OrderStatus)` |
 | Claude Agent SDK | `ClaudeAgentOptions(..., output_format={"type": "json_schema", "schema": OrderStatus.model_json_schema()})` |
+| Strands Agents SDK | `module.run_options(support_agent, structured_output_model=OrderStatus)` |
 
 > **Gotcha (CrewAI):** CrewAI puts the output schema on the `Task`, not the `Agent` — and OAK builds the task internally per run, so the schema is passed to the `CrewAIModule` constructor keyed by agent role.
 
@@ -457,6 +524,12 @@ triage_agent = ClaudeAgentSpec(
 
 > **Gotcha (Claude Agent SDK):** Set `tools=` on every subagent. Omitting `tools` makes the subagent inherit every tool of the session; `tools=[]` gives it no tools. A tool a subagent lists is served from the triage agent's session, so the triage agent can call it too. Subagent steps are not streamed; the subagent's answer arrives as the result of the parent's `Agent` tool call.
 
+**Strands Agents SDK:**
+
+The OAK Strands adapter does not configure automatic handoffs.
+Registering agents with `StrandsModule` does not connect them for delegation.
+Any agent-to-agent routing must be implemented explicitly.
+
 ---
 
 ### Step 6: Add Hooks (Optional)
@@ -554,7 +627,7 @@ curl -X POST http://localhost:8000/run \
 
 | Gotcha | Details |
 |--------|---------|
-| **ToolContext access** | Always use `ToolContext.get()` inside the tool function body. Never pass context as a function parameter. |
+| **ToolContext access** | Use OAK's `ToolContext.get()` inside the tool body. Native Strands interrupt tools use `@tool(context=True)` with the native `ToolContext` parameter. |
 | **LangGraph `name=`** | Always pass `name=` to `create_react_agent()`. Without it, the supervisor cannot route to the agent. |
 | **CrewAI `role=`** | Use `role=` as the agent identifier, not `name=`. OAK reads `agent.role` as the agent name. |
 | **CrewAI `verbose=`** | Set `verbose=False` on agents to prevent noisy console output. |
@@ -563,7 +636,7 @@ curl -X POST http://localhost:8000/run \
 | **Google ADK `LiteLlm`** | Wrap the model string: `LiteLlm(model="openai/gpt-4o-mini")`. A bare string won't work. |
 | **Env var nesting** | Use `__` (double underscore) as the nested delimiter: `AK_REDIS__URL`, `AK_WHATSAPP__ACCESS_TOKEN`. |
 | **Single Module** | Only one Module instance per framework. Add new agents to the existing Module's agent list. |
-| **Single `bind()`** | Add new tools to the existing `ToolBuilder.bind()` call for that agent. Don't create a second one. |
+| **Single `bind()`** | Add plain Python tools to the existing `bind()` call. Already decorated native Strands tools must be included directly in the tools list. |
 
 ---
 

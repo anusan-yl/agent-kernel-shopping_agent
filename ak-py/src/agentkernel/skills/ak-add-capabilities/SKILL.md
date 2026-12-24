@@ -863,8 +863,25 @@ module.run_options(agent, options_for, max_turns=25, hooks=ProgressHooks())
 | CrewAI | the per-run `Crew(...)` constructor (`verbose=False` is an overridable default; agents resolve by `role`; `max_rpm` is a forwarded rate limit; `stream` is set by the runner) | `max_iter` on the native `Agent` (needs nothing from OAK) | `step_callback` / `task_callback` | `agents`, `tasks`, `memory`, `stream` |
 | smolagents | `agent.run` | `max_steps` | `step_callbacks` on the agent constructor (needs nothing from OAK) | `task`, `reset`, `additional_args`, `stream`, `return_full_result` |
 | Claude Agent SDK | the run's `ClaudeAgentOptions` (any field; a name that is not a field is rejected) | `max_turns` (and `max_budget_usd`) | native `hooks` | `resume`, `session_id`, `continue_conversation`, `fork_session`, `resume_session_at`, `resume_drops_turn`, `session_store`, `session_store_flush`, `enable_file_checkpointing`, `include_partial_messages`, and the `ak` entry of `mcp_servers` |
+| Strands Agents SDK | native `invoke_async` / `stream_async` | Not exposed by this adapter | Native agent hooks are not configurable through `StrandsAgentSpec` | `prompt`, `callback_handler` |
 
-Worked demos: `examples/cli/<framework>-run-options` for each of the eight frameworks, and
+Strands accepts `invocation_state`, `idempotency_token`,
+`invocation_context`, `structured_output_model` and
+`structured_output_prompt` through `module.run_options`. Other keywords
+are rejected.
+
+```python
+module.run_options(
+    support_agent,
+    structured_output_model=OrderStatus,
+)
+```
+
+OAK manages `invocation_state["framework_context"]`; do not use that key
+for application data.
+
+Worked demos are available under `examples/cli/` in the existing
+`*-run-options` directories, including
 `examples/cli/openai-dynamic-run-options` for options computed per run.
 
 **Streaming event hook (optional):** override `on_stream_event` on a `PostHook` to inspect or modify every event a streamed run produces while `execution.mode` streams (`rest_streaming` for SSE, `websocket_streaming` for WebSocket chunks). Unlike `on_run` it sees the whole stream — message and reasoning text, tool call names, arguments and results, and the boundaries that pair them. Return the event to pass it on, a modified event of the same `type` to rewrite it, `None` to drop it, or a list to emit several events in its place (a list is emitted as-is and ends the chain for that event, so `return event` and `return [event]` differ). Raise `StreamHalt` to end the run: OAK closes any open boundary, emits one error chunk, and does not store the session. Only called when streaming; regular `on_run()` still handles the non-streaming path.
@@ -1433,8 +1450,8 @@ needed, so it is declared where the framework declares it. OAK answers **HTTP 20
 `status: "PAUSED"` and the pending interruptions; the next request carries a `resume` block instead
 of a prompt.
 
-**Ask:** Which framework is the agent on? Six can pause — OpenAI Agents SDK, LangGraph, Pydantic AI,
-Google ADK, Microsoft Agent Framework and Claude Agent SDK. Claude pauses a single tool call with
+**Ask:** Which framework is the agent on? Seven can pause — OpenAI Agents SDK, LangGraph, Pydantic AI,
+Google ADK, Microsoft Agent Framework, Claude Agent SDK and Strands Agents SDK. Claude pauses a single tool call with
 `ClaudeToolBuilder.bind(..., needs_approval=True)`; concurrent tool calls cannot be deferred by the native SDK, and the
 bound tool handler refuses execution without a matching approval. CrewAI and smolagents report `supports_pause = False`
 rather than pretending.
@@ -1471,6 +1488,50 @@ def issue_refund(order_id: str) -> str: ...
 # or: MAFToolBuilder.bind([issue_refund], approval_mode="always_require")
 ```
 
+**Strands Agents SDK:**
+
+```python
+from strands import tool
+from strands.types.tools import ToolContext as NativeToolContext
+
+
+@tool(context=True)
+def approve_refund(
+    order_id: str,
+    tool_context: NativeToolContext,
+) -> str:
+    """Ask a human whether a refund should proceed."""
+    decision = tool_context.interrupt(
+        "refund_approval",
+        reason=f"Approve refund for order {order_id}?",
+    )
+
+    if decision == "approved":
+        return "Refund approved"
+
+    return "Refund was not approved"
+```
+
+Add `approve_refund` to the existing `StrandsAgentSpec.tools` list before
+constructing `StrandsModule`. Preserve the agent's existing tools.
+Changing the original spec after registration does not update the
+registered agent.
+
+`approve_refund` is already a native Strands tool, so list it beside the
+bound plain Python tools rather than inside `StrandsToolBuilder.bind()`,
+which would raise a `ValueError`:
+
+```python
+tools=[
+    *StrandsToolBuilder.bind([lookup_order]),
+    approve_refund,
+]
+```
+
+The example only reports the decision. A tool performing an external
+action must do so only after checking that the decision is approved.
+Strands does not support the `needs_approval=True` binding option.
+
 **Answering it:**
 
 ```bash
@@ -1496,12 +1557,19 @@ A decision takes `status` (`approved` | `denied` | `cancelled` — "nobody decid
 the model as a refusal), an optional `message` for the human's own words, and an optional `payload`
 for a structured answer. `run_id` is optional: the run resolves from the interruption ids.
 
-**What each framework can carry back differs, and OAK refuses rather than silently dropping.**
+**What each framework can carry back differs.**
 OpenAI takes no `payload` at all (an approval is a boolean); Pydantic AI takes one only as a JSON
 object on an approval, since it becomes the call's `override_args`; ADK refuses one on a confirmation
 and cannot tell `cancelled` from `denied` there. Point the user at the
 [Human in the Loop](https://openagentkernel.ai/docs/advanced/human-in-the-loop) page for the full table
 before they design the question.
+
+Strands interruptions use `input_required`, so `status` is optional.
+The native tool receives one response: `status` when supplied, otherwise
+`payload`, otherwise `message`. Combining `status` and `payload` is rejected.
+A `message` supplied alongside `status` or `payload` is not forwarded.
+If the tool needs both a decision and a reason, send them together in
+`payload` without `status`, and make the tool interpret that structure.
 
 With conversation threads enabled, the pause and the decision are recorded as thread messages (`media_type` `application/json`), so reopening a thread shows what was asked and decided.
 
