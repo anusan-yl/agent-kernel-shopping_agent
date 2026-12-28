@@ -50,11 +50,9 @@ Not every OAK capability is available on every framework:
 | Hooks / guardrails / sessions / deployments | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ OAK hooks, session snapshots and deployments; native agent hooks are not configurable |
 | Native multi-provider models | ⚠️ OpenAI-first | via LiteLLM | via LangChain | via LiteLLM | via LiteLLM | ✅ many providers + `FallbackModel` | ✅ Provider packages | ❌ Claude only (Anthropic, Bedrock, Vertex, Foundry) | ✅ Native model providers |
 
-\* Multimodal preprocessing (the attachment pre-hook and `analyze_attachments` tool) is framework-agnostic; direct image/file input via the REST API is currently documented for OpenAI Agents SDK and Google ADK.
+\* Multimodal preprocessing (the attachment pre-hook and `analyze_attachments` tool) is framework-agnostic; direct image/file input works with OpenAI Agents SDK, Google ADK, Pydantic AI, MAF, Claude Agent SDK and Strands Agents SDK. CrewAI, LangGraph and Smolagents accept attachments only as base64 with multimodal support enabled.
 
-Strands accepts direct base64 image and document requests.
-Supported formats and size limits depend on the selected model provider.
-Attachment URLs are not supported by the Strands adapter.
+Supported attachment formats, URI handling and size limits vary by framework and model provider.
 
 ## Choosing a Framework
 

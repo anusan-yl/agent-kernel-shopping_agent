@@ -208,9 +208,36 @@ are not currently mapped by this adapter.
 The adapter accepts base64 images through `AgentRequestImage`
 and base64 documents through `AgentRequestFile`.
 
-Raw base64 requires `mime_type`. Base64 data URIs can provide
-the MIME type within the URI. HTTP, HTTPS and S3 attachment
-URLs are not supported.
+Raw base64 requires `mime_type`. A base64 data URI supplies its own
+MIME type, which takes precedence over `mime_type`.
+
+The adapter accepts only base64 data, so HTTP, HTTPS and S3 URIs are
+rejected with an error. Retrieve the content in your application and
+send it as base64:
+
+```python
+import base64
+
+import boto3
+
+from agentkernel.core.model import AgentRequestFile, AgentRequestText
+
+raw = boto3.client("s3").get_object(Bucket="my-bucket", Key="order.txt")["Body"].read()
+
+requests = [
+    AgentRequestText(prompt="What is the order status in this document?"),
+    AgentRequestFile(
+        name="order.txt",
+        file_data=base64.b64encode(raw).decode(),
+        mime_type="text/plain",
+    ),
+]
+```
+
+When `multimodal.enabled` is true, OAK stores the attachment and gives the
+agent its description and ID instead of the bytes. See
+[Multimodal Attachments](/docs/advanced/multimodal#the-analyze_attachments-system-tool)
+for the file types the agent can then analyze.
 
 The adapter maps PNG, JPEG, GIF and WebP images, and PDF, CSV,
 DOC, DOCX, XLS, XLSX, HTML, TXT and Markdown documents into

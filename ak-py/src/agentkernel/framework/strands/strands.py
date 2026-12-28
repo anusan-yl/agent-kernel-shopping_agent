@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import logging
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
@@ -44,6 +43,7 @@ from ...core.model import (
     ResumeDecision,
 )
 from ...core.module import Module
+from ...core.multimodal.source import AttachmentSource
 from ...core.paused_run import (
     PausedRun,
     PausedRunState,
@@ -255,39 +255,26 @@ class StrandsRunner(BaseRunner):
         data: str,
         mime_type: str | None,
     ) -> tuple[str, bytes]:
-        """Decode a base64 attachment and resolve its MIME type."""
-        if not data:
+        """Decode an inline base64 attachment and resolve its MIME type."""
+        resolved = AttachmentSource.resolve(data, mime_type, "") if data else None
+        if resolved is None:
             raise ValueError("Attachment data is empty")
 
-        if data.lower().startswith(("http://", "https://", "s3://")):
-            raise ValueError("Strands attachments require base64 data; URLs are unsupported")
+        payload, mime, is_base64 = resolved
+        if not is_base64:
+            raise ValueError(
+                "Strands attachments must be base64 data. OAK does not download HTTP, HTTPS or S3 attachments: "
+                "retrieve the content in your application and send it as base64"
+            )
 
-        if data.startswith("data:"):
-            header, separator, data = data.partition(",")
-            if not separator or not header.lower().endswith(";base64"):
-                raise ValueError("Attachment must use a base64 data URI")
-
-            embedded_mime = header[5:].split(";", 1)[0].strip().lower()
-            if not embedded_mime:
-                raise ValueError("Attachment data URI is missing its MIME type")
-
-            if mime_type and mime_type.strip().lower() != embedded_mime:
-                raise ValueError("Attachment MIME types do not match")
-
-            mime_type = embedded_mime
-
-        if not mime_type:
+        mime = mime.split(";", 1)[0].strip().lower()
+        if not mime:
             raise ValueError("Attachment mime_type is required")
 
         try:
-            raw = base64.b64decode(data, validate=True)
-        except (binascii.Error, ValueError) as exc:
+            return mime, base64.b64decode(payload, validate=True)
+        except ValueError as exc:
             raise ValueError("Attachment contains invalid base64 data") from exc
-
-        if not raw:
-            raise ValueError("Attachment data is empty")
-
-        return mime_type.strip().lower(), raw
 
     @staticmethod
     def _process_requests(

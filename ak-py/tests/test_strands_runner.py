@@ -1,6 +1,7 @@
 """Tests for Strands agent and runner integration."""
 
 import asyncio
+import json
 import pickle
 from collections.abc import AsyncGenerator
 from copy import deepcopy
@@ -889,6 +890,63 @@ class TestStrandsRunnerExecution:
         assert len(restored.messages) == 4
         assert restored.messages[0]["content"] == expected_content
         assert restored.messages[2]["content"] == [{"text": "Continue"}]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [False, True])
+    @pytest.mark.parametrize("uri", ["http://example.com/document.txt", "https://example.com/document.txt", "s3://bucket/document.txt"])
+    async def test_remote_uri_is_rejected_and_preserves_snapshot(self, streaming, uri):
+        from agentkernel.core.model import AgentRequestFile
+
+        runner = StrandsRunner()
+        agent = self.create_wrapper()
+        session = Session("remote-uri")
+
+        session.set_framework_context({"cart": ["Laptop"]})
+
+        native, stored = runner._prepare_session(agent, session)
+        native.messages.append(
+            {
+                "role": "user",
+                "content": [{"text": "Earlier turn"}],
+            }
+        )
+
+        runner._finalize_session(agent.name, stored, native)
+        previous_messages = deepcopy(native.messages)
+
+        agent.create_native_agent.reset_mock()
+
+        requests = [
+            AgentRequestFile(
+                name="document.txt",
+                file_data=uri,
+                mime_type="text/plain",
+            )
+        ]
+
+        if streaming:
+            with pytest.raises(ValueError, match="retrieve the content in your application"):
+                _ = [
+                    event
+                    async for event in runner.stream(
+                        agent,
+                        session,
+                        requests,
+                    )
+                ]
+        else:
+            reply = await runner.run(agent, session, requests)
+
+            assert isinstance(reply, AgentReplyText)
+            assert "retrieve the content in your application" in reply.response
+
+        # Rejection must happen before native execution is prepared.
+        agent.create_native_agent.assert_not_called()
+
+        restored, _ = runner._prepare_session(agent, session)
+
+        assert restored.messages == previous_messages
+        assert session.get_framework_context() == {"cart": ["Laptop"]}
 
     @pytest.mark.asyncio
     async def test_first_run(self, mock_execution):
@@ -2789,17 +2847,12 @@ def test_attachment_conversion_preserves_order_and_prompts():
     "data,mime,error",
     [
         ("", "image/png", "empty"),
-        ("https://example.com/file", None, "URLs are unsupported"),
-        ("s3://bucket/file", None, "URLs are unsupported"),
         ("eA==", None, "mime_type is required"),
         ("%%%", "image/png", "invalid base64"),
-        ("data:image/png,eA==", None, "base64 data URI"),
-        ("data:;base64,eA==", None, "missing its MIME type"),
-        (
-            "data:image/png;base64,eA==",
-            "image/jpeg",
-            "MIME types do not match",
-        ),
+        ("https://example.com/file", None, "retrieve the content"),
+        ("S3://bucket/file", None, "retrieve the content"),
+        ("data:image/png,eA==", None, "must be base64"),
+        ("data:;base64,eA==", None, "mime_type is required"),
         ("data:image/png;base64,", None, "empty"),
         ("eA==", "application/octet-stream", "Unsupported"),
     ],
@@ -2814,3 +2867,105 @@ def test_attachment_conversion_rejects_invalid_input(kind, data, mime, error):
 
     with pytest.raises(ValueError, match=error):
         StrandsRunner._process_requests([request])
+
+
+def test_attachment_data_uri_mime_type_wins():
+    from agentkernel.core.model import AgentRequestImage
+
+    request = AgentRequestImage(name="sample", image_data="data:image/png;base64,eA==", mime_type="image/jpeg")
+
+    _, content = StrandsRunner._process_requests([request])
+
+    assert content == [{"image": {"format": "png", "source": {"bytes": b"x"}}}]
+
+
+def test_attachment_mime_type_parameters_are_ignored():
+    from agentkernel.core.model import AgentRequestFile
+
+    request = AgentRequestFile(name="sample", file_data="eA==", mime_type="text/plain; charset=utf-8")
+
+    _, content = StrandsRunner._process_requests([request])
+
+    assert content == [{"document": {"format": "txt", "name": "Document 1", "source": {"bytes": b"x"}}}]
+
+
+@pytest.mark.asyncio
+async def test_shared_multimodal_attachment_lifecycle(runtime, monkeypatch):
+    """The shared pre-hook stores the attachment and the agent reads it back through analyze_attachments."""
+    from agentkernel.core.config import AKConfig
+    from agentkernel.core.model import AgentRequestImage
+    from agentkernel.core.multimodal.storage.in_memory import InMemoryAttachmentStore
+
+    def llm_response(content):
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+    describe = AsyncMock(return_value=llm_response("A red square."))
+    analyze = Mock(return_value=llm_response("The square is 10px wide."))
+    monkeypatch.setattr("litellm.acompletion", describe)
+    monkeypatch.setattr("litellm.completion", analyze)
+    monkeypatch.setattr(AKConfig.get().multimodal, "enabled", True)
+    monkeypatch.setattr(AKConfig.get().multimodal, "storage_type", "in_memory")
+    monkeypatch.setattr(InMemoryAttachmentStore, "_attachments", {})
+    monkeypatch.setattr(InMemoryAttachmentStore, "_index", {})
+    monkeypatch.setattr(Runtime, "_system_pre_hooks", None)  # rebuild the hooks with multimodal enabled
+
+    received = []
+    offered_tools = []
+
+    class AnalyzingModel(FakeResponseModel):
+        """Calls analyze_attachments with the stored ID, then answers."""
+
+        async def stream(self, messages, tool_specs=None, *args, **kwargs):
+            received.append(deepcopy(messages))
+            offered_tools.append([spec["name"] for spec in tool_specs or []])
+            if len(received) > 1:
+                async for event in super().stream():
+                    yield event
+                return
+
+            [attachment_id] = InMemoryAttachmentStore._index[session.id]
+            tool_input = json.dumps({"attachment_ids": [attachment_id], "prompt": "How wide is it?"})
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "tool-1", "name": "analyze_attachments"}}}}
+            yield {"contentBlockDelta": {"delta": {"toolUse": {"input": tool_input}}}}
+            yield {"contentBlockStop": {}}
+            yield {"messageStop": {"stopReason": "tool_use"}}
+
+    spec = StrandsAgentSpec(name="vision", description="Vision agent", model_factory=lambda: AnalyzingModel("It is 10px wide."))
+    agent = StrandsModule([spec]).get_agent("vision")
+    session = Session("multimodal-lifecycle")
+
+    reply = await runtime.run(
+        agent,
+        session,
+        [
+            AgentRequestText(prompt="How wide is this?"),
+            AgentRequestImage(name="square.png", image_data="aW1n", mime_type="image/png"),
+        ],
+    )
+
+    assert isinstance(reply, AgentReplyText)
+    assert reply.response == "It is 10px wide."
+
+    # Described once, then stored with its description.
+    describe.assert_awaited_once()
+    [attachment_id] = InMemoryAttachmentStore._index[session.id]
+    [stored] = InMemoryAttachmentStore._attachments.values()
+    assert (stored["data"], stored["mime_type"], stored["description"]) == ("aW1n", "image/png", "A red square.")
+
+    # The model gets the ID and description as text, never the inline image.
+    assert "analyze_attachments" in offered_tools[0]
+    [block] = received[0][0]["content"]
+    assert set(block) == {"text"}
+    assert "How wide is this?" in block["text"]
+    assert f"{attachment_id}: A red square." in block["text"]
+    assert "aW1n" not in block["text"]
+
+    # The tool reads the stored bytes back and its answer reaches the model.
+    analyze.assert_called_once()
+    parts = analyze.call_args.kwargs["messages"][0]["content"]
+    assert parts[0]["text"] == "How wide is it?"
+    assert parts[1]["image_url"]["url"] == "data:image/png;base64,aW1n"
+    tool_result = received[1][-1]["content"][0]["toolResult"]
+    assert tool_result["status"] == "success"
+    assert tool_result["content"] == [{"text": "The square is 10px wide."}]

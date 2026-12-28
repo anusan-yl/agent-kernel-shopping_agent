@@ -89,11 +89,11 @@ of the source-form work — it no longer *strips* them either: the request trave
 adapter with the URL intact, so an adapter whose provider can fetch it gets the chance to. Previously
 they were consumed and dropped, so the agent saw nothing at all.
 
-OAK never fetches a remote attachment. The request travels on to the framework adapter, which
-hands the address to the model provider — so whether it resolves is a question for the app's configured
-model, not for OAK. If that model cannot fetch the address, the app should send the attachment
-as base64 instead — it is stored and described locally, so it does not depend on the provider fetching
-anything.
+OAK never fetches a remote attachment. The request travels on to the framework adapter, which either
+hands the address to the model provider or rejects a URI form it does not support. Whether an address
+that is handed on resolves is a question for the app's configured model, not for OAK. If the adapter
+rejects the address or the model cannot fetch it, the app should send the attachment as base64
+instead — it is stored and described locally, so it does not depend on the provider fetching anything.
 
 A `data:` URI with an empty payload (`data:image/png;base64,`) is dropped rather than forwarded, since
 there are no bytes to describe and nothing for an adapter to fetch. Scheme and media-type matching is
@@ -203,6 +203,9 @@ The tool:
 2. Fetches those attachments from storage
 3. Sends them (with the prompt) to the vision LLM
 4. Returns a detailed analysis
+
+The tool passes the content of stored images and PDFs to the vision LLM. For other file types, such as text,
+CSV or Word documents, it passes only the file name and MIME type, so their content cannot be analyzed.
 
 This enables multi-turn conversations about images:
 

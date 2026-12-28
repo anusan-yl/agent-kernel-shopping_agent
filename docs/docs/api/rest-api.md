@@ -287,7 +287,7 @@ Please study the [Hooks documentation](/docs/integrations/hooks) for the use of 
 OAK supports sending images and files to agents in two ways: via JSON body with base64-encoded data, or as multipart form data for larger files. 
 
 :::info Current Limitation
-Currently, passing images and files only work with OpenAI SDK & Google ADK. Other implementations will be provided in future
+Direct image and file input is supported by the OpenAI Agents SDK, Google ADK, Pydantic AI, Microsoft Agent Framework, Claude Agent SDK and Strands Agents SDK. CrewAI, LangGraph and Smolagents support Base64-encoded attachments with [multimodal support](/docs/advanced/multimodal) enabled. Supported attachment formats, file types and URI handling vary by framework and model provider.
 :::
 
 
@@ -565,7 +565,7 @@ with httpx.stream("POST", "http://localhost:8000/api/v1/chat", json={
             print(line.removeprefix("data:").strip())
 ```
 
-**Framework support:** all built-in adapters — OpenAI Agents SDK, CrewAI, LangGraph, Google ADK, Smolagents, Pydantic AI, Microsoft Agent Framework, and the Claude Agent SDK — support token streaming.
+**Framework support:** all built-in adapters — OpenAI Agents SDK, CrewAI, LangGraph, Google ADK, Smolagents, Pydantic AI, Microsoft Agent Framework, Claude Agent SDK and Strands Agents SDK — support token streaming.
 
 For WebSocket-based streaming on AWS Lambda (serverless), see the [AWS Serverless deployment guide](/docs/deployment/aws-serverless#websocket-configuration) and the [streaming-openai example](https://github.com/open-agent-kernel/agent-kernel/tree/develop/examples/aws-serverless/streaming-openai).
 
