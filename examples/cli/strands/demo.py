@@ -3,6 +3,7 @@ import logging
 from agentkernel.cli import CLI
 from agentkernel.core import ToolContext
 from agentkernel.strands import StrandsAgentSpec, StrandsModule, StrandsToolBuilder
+
 from strands.models.openai import OpenAIModel
 
 MODEL = "gpt-6-luna"
