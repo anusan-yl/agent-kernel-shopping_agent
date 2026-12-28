@@ -1,32 +1,30 @@
 """Strands gating through Runtime and static authorization; no live LLM."""
 
 import json
-from agentkernel.sandbox import principal
-import pytest
-from pydantic import BaseModel
 from collections.abc import AsyncGenerator
 
-
+import pytest
+from pydantic import BaseModel
 from strands import tool
 from strands.models.model import Model
-from strands.types.tools import ToolContext as StrandsToolContext
 from strands.types.streaming import StreamEvent as NativeStreamEvent
-
+from strands.types.tools import ToolContext as StrandsToolContext
 
 from agentkernel.core import Principal, Runtime, ToolContext, ToolFilter
 from agentkernel.core.config import AKConfig
 from agentkernel.core.event import RunPaused
-from agentkernel.core.model import AgentReplyAny, AgentRequestText, AgentResumeRequestAny, ResumeDecision, AgentRequest, AgentPausedReplyAny
+from agentkernel.core.model import AgentPausedReplyAny, AgentReplyAny, AgentRequest, AgentRequestText, AgentResumeRequestAny, ResumeDecision
 from agentkernel.core.paused_run import PausedRunState
 from agentkernel.core.registry import AgentNotFoundError
 from agentkernel.core.session.in_memory import InMemorySessionStore
 from agentkernel.core.tool import SystemToolFactory
+from agentkernel.framework.strands.strands import StrandsAgent
+from agentkernel.sandbox import principal
 from agentkernel.strands import (
     StrandsAgentSpec,
     StrandsModule,
     StrandsToolBuilder,
 )
-from agentkernel.framework.strands.strands import StrandsAgent
 
 ALICE = Principal(
     subject="alice",
