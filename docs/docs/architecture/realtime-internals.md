@@ -21,7 +21,7 @@ flowchart LR
 | --- | --- |
 | LiveKit edge | Room participants, caller audio and chat, playback, and the active speaker's participant |
 | OAK realtime pool | One connection per OAK session, input conversion, output pacing, queue delivery, interruptions, and cleanup |
-| OpenAI `RealtimeSession` or ADK `Runner.run_live()` | Model connection, agent turns, native tools, tool results, handoffs, and native session state |
+| OpenAI `RealtimeSession`, ADK `Runner.run_live()` or Strands `BidiAgent` | Model connection, agent turns, native tools, tool results, handoffs, and native session state |
 
 The edge never sends an agent participant's own audio or chat back to the model. The SDK conversation stays in one OAK session even when the speaking agent changes. For example, a coordinator can invite billing to answer, billing can call its invoice tool, and billing can hand the conversation back. The pool only receives the speaker changes and output.
 
@@ -35,6 +35,7 @@ The edge never sends an agent participant's own audio or chat back to the model.
 
 - **Google ADK:** on by default (`RunConfig.input_audio_transcription`). The adapter reports the finished aggregate of an event authored by `user`, and ignores partial pieces and history replayed into a new agent at a transfer.
 - **OpenAI:** set `input_audio_transcription` in the session's model settings through `Module.run_options(..., model_config={"initial_model_settings": {...}})`. Without it no `InputTranscript` is produced and nothing fails.
+- **Strands:** the adapter reports each finished user transcript the realtime model sends.
 
 An edge that does not show a transcript ignores the event. A bring-your-own edge receives a new event type in `deliver_chunk`: handle only the types you know, or ignore this one.
 
@@ -46,12 +47,13 @@ The pool's output queue can hold audio before LiveKit plays it. Sending audio to
 
 - **OpenAI:** the entry agent is an `agents.realtime.RealtimeAgent`. One SDK `RealtimeRunner` and `RealtimeSession` serve the call. `RealtimeAgent.handoffs` select the next agent. `Module.run_options(agent, model_config=...)` sets the session model and voice.
 - **Google ADK:** one `Runner.run_live()` and one `LiveRequestQueue` serve the call. `Event.author` identifies the speaker. ADK handles transfers and any Gemini connection changes. Speaking agents in a live workflow must set `mode='chat'` or `mode='task'`; ADK raises nothing for a node without one, and the caller hears nothing from it; ADK does not run `ParallelAgent` or `LoopAgent` in live mode; they fail inside ADK. Use `Gemini(speech_config=...)` for a speaking agent's voice, or `RunConfig.speech_config` for a session voice.
+- **Strands:** one `BidiAgent` serves the call, built from the `StrandsAgentSpec` with a new model from `model_factory`. It has one speaker and no handoffs. The SDK reconnects to the model provider when a connection reaches its limit. `Module.run_options` takes only `invocation_state`; set the voice on the model.
 
 The SDK runs the tools; the pool does not. Before the native session starts, the pool sets `ToolContext`, `Session.current()` and `Agent.current()` once for the call, and the SDK's own tasks inherit them, so a tool sees them as it does on the unary path. The session lock is not held, since a call is one long-lived session. OAK system tools (multimodal, sandbox, schedule, knowledge base) and their prompt guidance are attached as in every other execution mode; an ADK `Workflow` root holds no tools, so they attach to its speaking agents, looked up by their own names for the `agents` allow-lists.
 
 A realtime session does not carry the OAK session's `framework_context`. A finished turn (`done`, after its `MessageEnd` passed the post-hooks) stores a copy of the OAK session: it is pickled on the pool loop, where every change to the session happens, then unpickled and written on a worker thread, in turn order. Each write waits for the one before it, so every turn is written in order, also behind a slow store. `RealtimeConnection.close()` stores the live session once more, after the adapter has disconnected and before the call's identity is unpublished and its volatile cache cleared: the order `Runtime.stream` uses. Writes run off the loop because it is shared by every call and a store is network I/O. A failed call (`_fail`, a failed connect) stores nothing more, so a halted or half-finished turn is never stored and the next call starts from the last finished turn.
 
-OAK hooks run on a call as they do in a delta mode: typed text through `PreHook.on_run`, each caller audio chunk through the optional `PreHook.on_stream_input`, and every output event through `PostHook.on_stream_event`, followed by a `MessageEnd` before each `done`. See [Realtime calls](../integrations/hooks.md#realtime-hooks). The input guardrail checks typed text only, and the output guardrail does not run on a streamed reply; use the SDK's own live guardrails where supported. A tool needing human approval or confirmation cannot continue through this LiveKit edge because the room has no decision path; both adapters fail the connection when one is requested (an OpenAI tool with `needs_approval`, an ADK `FunctionTool` with `require_confirmation`) rather than approving it.
+OAK hooks run on a call as they do in a delta mode: typed text through `PreHook.on_run`, each caller audio chunk through the optional `PreHook.on_stream_input`, and every output event through `PostHook.on_stream_event`, followed by a `MessageEnd` before each `done`. See [Realtime calls](../integrations/hooks.md#realtime-hooks). The input guardrail checks typed text only, and the output guardrail does not run on a streamed reply; use the SDK's own live guardrails where supported. A tool needing human approval or confirmation cannot continue through this LiveKit edge because the room has no decision path; the adapters fail the connection when one is requested (an OpenAI tool with `needs_approval`, an ADK `FunctionTool` with `require_confirmation`, a Strands tool that calls `interrupt()`) rather than approving it.
 
 ## A realtime call vs a text run
 

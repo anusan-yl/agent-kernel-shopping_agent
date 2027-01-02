@@ -404,6 +404,63 @@ through `StrandsAgentSpec`.
 Concurrent resume coordination across workers is not guaranteed
 by this adapter.
 
+## Realtime voice
+
+With `execution.mode: realtime`, a Strands agent holds a live voice
+conversation through the SDK's own `BidiAgent`. Strands runs the tools;
+OAK carries the audio. Install the realtime extra, here with LiveKit
+as the voice transport:
+
+```bash
+uv add "agentkernel[api,livekit,strands-realtime]"
+```
+
+Return a realtime model from `model_factory`. The rest of the
+`StrandsAgentSpec` stays the same:
+
+```python
+import os
+
+from strands.bidi.models import GoogleGeminiLiveModel
+
+general = StrandsAgentSpec(
+    name="general",
+    description="Agent for general and weather questions",
+    model_factory=lambda: GoogleGeminiLiveModel(
+        model_id="gemini-3.1-flash-live-preview",
+        client_args={"api_key": os.environ["GEMINI_API_KEY"]},
+    ),
+    system_prompt="Give short and direct answers.",
+    tools=StrandsToolBuilder.bind([get_weather]),
+)
+```
+
+The `strands-realtime` extra supports Gemini Live and Amazon Nova
+Sonic (`BedrockNovaSonicModel`). It does not include OpenAI Realtime.
+
+- The factory must return a new model for each call. OAK rejects a
+  model instance that is reused.
+- The model must use mono PCM audio.
+- A realtime model works only in `realtime` mode, and a text model
+  only in the other modes.
+- `invocation_state` is the only run option supported on a call. Any
+  other option, including `structured_output_model`, stops the call
+  from connecting.
+- The session's framework context is not available on a call.
+- A call has one agent. Handoffs between agents are not supported.
+- A tool that calls `interrupt()` ends the call with an error, because
+  a live call cannot wait for a human decision.
+- A call cannot start while the agent has a paused run in the session.
+
+The conversation is saved to the OAK session, and a later call in the
+same session continues it. An `authorization` block also applies to
+tool calls made during a call. With tracing enabled, each call is one
+`Agent Kernel Strands realtime` span.
+
+See [LiveKit Voice](../integrations/livekit.md) for the transport and
+[examples/api/livekit-voice/strands/in_memory](https://github.com/open-agent-kernel/agent-kernel/tree/develop/examples/api/livekit-voice/strands/in_memory)
+for a complete example.
+
 ## Access-Gate Authorization
 
 When an `authorization` block is configured, the adapter enforces
@@ -467,4 +524,5 @@ The current integration does not support:
 - Dedicated tool-call, tool-result and reasoning stream events.
 - Automatic tool approval through `needs_approval=True`.
 - Native MCP tool-provider registration.
-- Direct audio and video input.
+- Audio and video attachments. For live voice, see [Realtime voice](#realtime-voice).
+- OpenAI Realtime models and agent handoffs in realtime voice.

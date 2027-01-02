@@ -226,7 +226,7 @@ Standard Lambda/ECS metrics (invocations, errors, duration, task counts) are ava
 
 - SQS queue metrics (`ApproximateNumberOfMessages`, message age) for the input/output queues and DLQs
 - The custom `Custom/ECS/BacklogPerTask` metric published by the scaling Lambda in ECS queue mode; alarm on it to catch sustained backlog growth
-- With `trace.enabled`, each realtime call is one span (`Agent Kernel OpenAI realtime` or `Agent Kernel ADK realtime`) and a failed call is marked as an error, so you can alert on it. See [Realtime calls in tracing](../advanced/traceability.md#realtime-calls)
+- With `trace.enabled`, each realtime call is one span (`Agent Kernel OpenAI realtime`, `Agent Kernel ADK realtime` or `Agent Kernel Strands realtime`) and a failed call is marked as an error, so you can alert on it. See [Realtime calls in tracing](../advanced/traceability.md#realtime-calls)
 
 ## Testing Fault Tolerance
 

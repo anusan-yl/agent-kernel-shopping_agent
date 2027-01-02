@@ -68,7 +68,7 @@ OAK provides pre-built execution capabilities:
   - Instagram
   - Gmail
   - Microsoft Teams
-  - [LiveKit](./integrations/livekit.md) realtime voice for OpenAI Agents SDK and Google ADK agents
+  - [LiveKit](./integrations/livekit.md) realtime voice for OpenAI Agents SDK, Google ADK and Strands agents
 - **Multi-Cloud Serverless Deployment** for scalable production
   - AWS Lambda
   - Azure Functions

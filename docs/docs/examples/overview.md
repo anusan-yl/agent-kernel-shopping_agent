@@ -35,6 +35,9 @@ Examples demonstrating OAK's API capabilities and integrations:
 - **`claude-streaming/`** - Claude Agent SDK token streaming over SSE (`rest_streaming`), including a bound tool's call, arguments and result as stream events
 - **`crewai-streaming/`** - CrewAI token streaming over SSE (`rest_streaming`), with text deltas and message boundaries
 - **`smolagents-streaming/`** - smolagents token streaming over SSE (`rest_streaming`), including the `final_answer` tool call and its result
+- **`strands/`** - Strands agents on the REST API, with a bound tool and image and document attachments
+- **`strands-hitl/`** - Strands human approval: a tool interrupts a REST request, and the same session resumes with the decision
+- **`strands-streaming/`** - Strands token streaming over SSE (`rest_streaming`), with text deltas and message boundaries
 - **`identity/`** - Identity: `oidc-keycloak/` (the `oidc` provider against a Keycloak realm, with Auth0 and Okta configurations), `custom-provider/` (a provider of your own for signed API keys), `principal-in-tools/` (the caller in tools and hooks), `protocols/` (bearer tokens over MCP and A2A) and `token-exchange/` (a tool calling a downstream API with a token Keycloak exchanged for it) ([Identity and Access](../advanced/identity-and-access.md))
 - **`authorization/`** - Authorization: one example per backend over the same policy (`static/`, `casbin/`, `openfga/`, `authzen/`), `existing-model/` (an OpenFGA model in an enterprise's own names, reached through a `mapping`) and `custom-engine/` (an `EngineAuthorizer` subclass for a policy service of its own)
 
@@ -59,6 +62,7 @@ Command-line interface examples for local development and testing:
 - **`pydanticai/`** - Pydantic AI framework integration examples
 - **`claude/`** - Claude Agent SDK integration example: a triage agent delegating to subagents, with an OAK tool
 - **`smolagents/`** - HuggingFace smolagents `CodeAgent` integration examples
+- **`strands/`** - Strands Agents SDK integration example with a bound tool
 - **`knowledgebase/openai/`** - OpenAI Agents knowledge base demos split into `chromadb/`, `neo4j/`, `starburst/`, `okf/` (Open Knowledge Format markdown bundle), and `multi/`
 
 Per-run framework context/state demos — a grocery assistant that carries a cart across turns through the reserved `framework_context` session key, one per framework, using each framework's native context mechanism (see the [Session](../core-concepts/session.md) guide):
@@ -69,6 +73,7 @@ Per-run framework context/state demos — a grocery assistant that carries a car
 - **`pydanticai_context/`** - Pydantic AI, via `RunContext.deps`
 - **`claude_context/`** - Claude Agent SDK, via `ToolContext.get().framework_context` in bound Python tools
 - **`maf_context/`** - Microsoft Agent Framework, via `FunctionInvocationContext.session.state`
+- **`strands_context/`** - Strands Agents SDK, via `ToolContext.invocation_state` in native tools and `ToolContext.get().framework_context` in bound ones
 
 Per-agent native run options demos, one per framework plus a per-run factory variant: each declares that framework's turn-limit option and progress-hook option through `Module.run_options` and appends a deterministic `Run stats:` line to every reply (see the [Runner](../core-concepts/runner.md#native-run-options) guide):
 
@@ -196,6 +201,7 @@ OAK supports multiple AI agent frameworks:
 | **Claude Agent SDK** | Anthropic's Claude Code agent harness | CLI, API |
 | **Microsoft Agent Framework** | Microsoft's unified agent framework, successor to AutoGen and Semantic Kernel | CLI, API |
 | **smolagents** | HuggingFace's code-first agent framework | CLI |
+| **Strands Agents SDK** | Model-driven agent framework from AWS | CLI, API |
 
 ## Deployment Patterns
 

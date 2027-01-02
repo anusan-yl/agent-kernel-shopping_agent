@@ -68,7 +68,7 @@ async for chunk in runtime.stream(agent, session, requests):
 
 ## A realtime call
 
-A realtime (voice) call does not go through `run()` or `stream()`: the framework's own live session (OpenAI Realtime, Google ADK Live) owns the conversation. The realtime connection pool still uses the same `Runtime` steps, so a call is one run that lasts as long as the call:
+A realtime (voice) call does not go through `run()` or `stream()`: the framework's own live session (OpenAI Realtime, Google ADK Live, a Strands `BidiAgent`) owns the conversation. The realtime connection pool still uses the same `Runtime` steps, so a call is one run that lasts as long as the call:
 
 | Step | `run()` / `stream()` | Realtime call |
 |---|---|---|

@@ -155,7 +155,7 @@ per-adapter mapping details differ, so check each framework's page for fidelity 
 
 ## Realtime Runners
 
-For `execution.mode: realtime`, an agent also has a **realtime runner** (`RealtimeRunner`): it wraps the framework's own live session (OpenAI Realtime or Google ADK Live) and carries audio and text to and from it (`connect`, `append_audio`, `send_text`, `disconnect`). The framework executes its own tools. With `trace.enabled`, the Module picks the configured tracer's traced realtime runner, as it picks the traced text runner, unless you pass your own `realtime_runner_cls`. See [Realtime calls in tracing](../advanced/traceability.md#realtime-calls).
+For `execution.mode: realtime`, an agent also has a **realtime runner** (`RealtimeRunner`): it wraps the framework's own live session (OpenAI Realtime, Google ADK Live or a Strands `BidiAgent`) and carries audio and text to and from it (`connect`, `append_audio`, `send_text`, `disconnect`). The framework executes its own tools. With `trace.enabled`, the Module picks the configured tracer's traced realtime runner, as it picks the traced text runner, unless you pass your own `realtime_runner_cls`. See [Realtime calls in tracing](../advanced/traceability.md#realtime-calls).
 
 ## Execution Flow
 

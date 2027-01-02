@@ -75,6 +75,8 @@ e2e:
     - type: cli
       path: examples/cli/strands
     - type: cli
+      path: examples/cli/strands_context
+    - type: cli
       path: examples/cli/custom-evaluator
     - type: cli
       path: examples/cli/opik-evaluator
@@ -175,6 +177,12 @@ e2e:
       path: examples/api/crewai-streaming
     - type: api
       path: examples/api/smolagents-streaming
+    - type: api
+      path: examples/api/strands
+    - type: api
+      path: examples/api/strands-hitl
+    - type: api
+      path: examples/api/strands-streaming
     - type: api
       path: examples/api/agui
     - type: api

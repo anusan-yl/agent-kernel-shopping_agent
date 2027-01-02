@@ -587,7 +587,7 @@ The batch span processor normally exports in the background, but Lambda freezes 
 
 ## Realtime Calls
 
-With `trace.enabled: true` and `execution.mode: realtime`, each live call is one span named `Agent Kernel OpenAI realtime` or `Agent Kernel ADK realtime`, opened when the native session connects and ended when the call closes. Every built-in provider tags it with the session id the way it tags a normal run's span (Langfuse `session_id` with the `agentkernel` tag, Logfire and OpenLLMetry `session_id`, CloudWatch `session.id`). A native error during the call, or a failed connect, marks the span as an error. Text-mode apps are unchanged.
+With `trace.enabled: true` and `execution.mode: realtime`, each live call is one span named `Agent Kernel OpenAI realtime`, `Agent Kernel ADK realtime` or `Agent Kernel Strands realtime`, opened when the native session connects and ended when the call closes. Every built-in provider tags it with the session id the way it tags a normal run's span (Langfuse `session_id` with the `agentkernel` tag, Logfire and OpenLLMetry `session_id`, CloudWatch `session.id`). A native error during the call, or a failed connect, marks the span as an error. Text-mode apps are unchanged.
 
 What is inside the call span depends on the framework:
 
@@ -595,12 +595,13 @@ What is inside the call span depends on the framework:
 |---|---|
 | Google ADK | ADK's own spans: one `invoke_agent <agent>` for the call and an `execute_tool <tool>` for each tool call, as children of the call span |
 | OpenAI Agents SDK | None from the SDK itself: its realtime session creates no spans. When the provider installs the OpenInference OpenAI Agents instrumentor (Langfuse and CloudWatch do; checked live on Langfuse and CloudWatch), the instrumentor traces the realtime session too, so the call span also holds one `conversation.turn` per turn with its `user` and `assistant` spans (transcripts, token counts) and a `TOOL` span for each tool call. Without it a call is one span with its session, duration and errors |
+| Strands Agents SDK | The SDK's own spans: one `bidi_session <agent>` for the conversation, with a `bidi_response` for each model response and a span for each tool call |
 
 On Langfuse, those instrumentor spans carry OpenAI's own realtime session id (`sess_...`) as their session, not the Open Agent Kernel session id the call span carries (the instrumentor sets it unless its own session key is already in the context, which Agent Kernel does not set). The Langfuse Sessions view therefore lists the call twice: the call span under the Agent Kernel session id, and the turns, tokens and duration under OpenAI's. Text runs are not affected. The instrumentor captures the caller's and the model's audio on those spans; set `OPENINFERENCE_HIDE_INPUT_AUDIO` and `OPENINFERENCE_HIDE_OUTPUT_AUDIO` to `true` to keep audio out of your backend.
 
 OpenAI offers its own tracing for realtime sessions, shown in OpenAI's dashboard rather than your backend. Turn it on through the agent's run options (the `tracing` model setting inside `config`).
 
-Hooks run outside the call span, as post-hooks run outside a normal run's span. A bring-your-own tracer adds realtime spans by implementing `BaseTrace.openai_realtime()` and `BaseTrace.adk_realtime()`, which return a `TracedRealtimeRunner` subclass; both are optional, and by default a call is not traced.
+Hooks run outside the call span, as post-hooks run outside a normal run's span. A bring-your-own tracer adds realtime spans by implementing `BaseTrace.openai_realtime()`, `BaseTrace.adk_realtime()` and `BaseTrace.strands_realtime()`, which return a `TracedRealtimeRunner` subclass; all are optional, and by default a call is not traced.
 
 ## Fetching Spans Back
 

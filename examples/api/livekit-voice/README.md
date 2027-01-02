@@ -53,7 +53,7 @@ session id), and the edge ends the session when the last caller leaves. Nothing 
 two rooms get two separate calls.
 
 The variants show the transports (`openai/in_memory`, `openai/kafka`, `openai/nats`, `openai/sqs`, `google/in_memory`,
-`google/sqs`) and the agent features: the two `handoffs` variants (`openai/handoffs`, `google/handoffs`) show multi-agent
+`google/sqs`, `strands/in_memory`) and the agent features: the two `handoffs` variants (`openai/handoffs`, `google/handoffs`) show multi-agent
 handoffs, with every agent shown as its own participant in the room, and `google/workflow` shows a fixed order of steps
 written as an ADK `Workflow`. The agent that answers first is `livekit.agent` in each variant's `config.yaml`, as
 `slack.agent` is for Slack. Run these commands from the variant you picked, and see its README.

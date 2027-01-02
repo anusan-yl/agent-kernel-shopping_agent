@@ -59,7 +59,7 @@ const STAGES: StageGroup[] = [
       {
         title: 'Framework adapters',
         summary:
-          'Adapters for eight agent frameworks. An agent keeps its native code, and moving it to another framework changes the adapter import, not the platform around it.',
+          'Adapters for nine agent frameworks. An agent keeps its native code, and moving it to another framework changes the adapter import, not the platform around it.',
         guide: { label: 'Frameworks overview', to: '/docs/frameworks/overview' },
         more: [
           { label: 'OpenAI Agents SDK', to: '/docs/frameworks/openai' },
@@ -69,6 +69,7 @@ const STAGES: StageGroup[] = [
           { label: 'Smolagents', to: '/docs/frameworks/smolagents' },
           { label: 'Pydantic AI', to: '/docs/frameworks/pydantic-ai' },
           { label: 'Claude Agent SDK', to: '/docs/frameworks/claude-agent-sdk' },
+          { label: 'Strands Agents SDK', to: '/docs/next/frameworks/strands' },
           { label: 'Microsoft Agent Framework', to: '/docs/frameworks/microsoft-agents' },
         ],
       },
@@ -143,7 +144,7 @@ const STAGES: StageGroup[] = [
       {
         title: 'Realtime voice',
         summary:
-          "LiveKit rooms for OpenAI Agents SDK and Google ADK agents. The gateway sends the user's audio to the agent and plays the streamed reply back to the room.",
+          "LiveKit rooms for OpenAI Agents SDK, Google ADK and Strands agents. The gateway sends the user's audio to the agent and plays the streamed reply back to the room.",
         guide: { label: 'LiveKit voice', to: '/docs/integrations/livekit' },
       },
       {
