@@ -140,6 +140,14 @@ class Logfire(BaseTrace):
             instrumentor.instrument()
         return LogfireADKRealtimeRunner
 
+    def strands_realtime(self) -> type[RealtimeRunner]:
+        """
+        Returns the Logfire Strands realtime runner class.
+        """
+        from .strands import LogfireStrandsRealtimeRunner
+
+        return LogfireStrandsRealtimeRunner
+
     def fetch_spans(self, query: TraceQuery) -> list[FetchedSpan]:
         """
         Fetches spans back from Logfire through the SQL Query API (needs ``LOGFIRE_READ_TOKEN``, resolved

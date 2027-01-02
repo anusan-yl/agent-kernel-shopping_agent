@@ -249,6 +249,11 @@ jev = [
 strands = [
     "strands-agents>=1.68.0,<1.69.0",
 ]
+# Voice (execution.mode: realtime) with Amazon Nova Sonic or Gemini Live. OpenAI Realtime is left out: its bidi-openai
+# extra needs websockets>=16, which google-adk does not allow yet.
+strands-realtime = [
+    "strands-agents[bidi,bidi-google]>=1.68.0,<1.69.0",
+]
 
 [project.scripts]
 ak = "agentkernel.cli.ak:main"

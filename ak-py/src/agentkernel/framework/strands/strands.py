@@ -1,15 +1,35 @@
 from __future__ import annotations
 
+import asyncio
 import base64
+import inspect
 import logging
+import re
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from typing import Any, cast
+from functools import wraps
+from typing import Any, ClassVar, cast, get_type_hints
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
+from pydantic import Field
 from strands import Agent, tool
+from strands.bidi import BidiAgent
+from strands.bidi.models.model import AudioCapable, BidiModel
+from strands.bidi.types.events import (
+    BidiAudioDeltaEvent,
+    BidiBargeInEvent,
+    BidiConnectionStartEvent,
+    BidiResponseStartEvent,
+    BidiResponseStopEvent,
+    BidiTextDeltaEvent,
+    BidiTranscriptBlockEvent,
+    BidiTranscriptDeltaEvent,
+    BidiTranscriptStartEvent,
+)
+from strands.bidi.types.media import AudioDelta
 from strands.hooks import BeforeToolCallEvent, HookOrder
 from strands.middleware import InvokeModelContext, InvokeModelStage
 from strands.models.model import Model
@@ -49,6 +69,7 @@ from ...core.paused_run import (
     PausedRunState,
 )
 from ...core.util.error_util import user_facing_error_message
+from ...realtime.base import RealtimeRunner as BaseRealtimeRunner
 from ...trace import Trace
 
 FRAMEWORK = "strands"
@@ -129,9 +150,48 @@ class StrandsToolBuilder(ToolBuilder):
             if not callable(func):
                 raise TypeError(f"Expected a callable, got {type(func).__name__}")
 
-            tools.append(tool(func, **options))
+            tools.append(tool(cls._expose_agent_name(func), **options))
 
         return tools
+
+    @staticmethod
+    def _expose_agent_name(func: Callable) -> Callable:
+        """
+        Let the model fill a string parameter named ``agent``.
+
+        Strands reserves that name: it hides the parameter from the model and passes its own Agent object. The
+        parameter is renamed for Strands and aliased back, so the model still sees ``agent``.
+
+        :param func: Generic tool function.
+        :return: The function itself, or a wrapper when it takes an agent name.
+        """
+        if "agent" not in inspect.signature(func).parameters or get_type_hints(func).get("agent") not in (str, str | None):
+            return func
+
+        @wraps(func)
+        def wrapper(**kwargs: Any) -> Any:
+            if "agent_" in kwargs:
+                kwargs["agent"] = kwargs.pop("agent_")
+            return func(**kwargs)
+
+        if inspect.iscoroutinefunction(func):
+            inspect.markcoroutinefunction(wrapper)
+
+        signature = inspect.signature(func)
+        parameters = [
+            (
+                param.replace(name="agent_", default=Field(default=... if param.default is param.empty else param.default, alias="agent"))
+                if param.name == "agent"
+                else param
+            )
+            for param in signature.parameters.values()
+        ]
+        wrapper.__signature__ = signature.replace(parameters=parameters)  # type: ignore[attr-defined]
+        wrapper.__annotations__ = {("agent_" if name == "agent" else name): hint for name, hint in func.__annotations__.items()}
+        # Strands reads the parameter's description from the docstring, by name.
+        wrapper.__doc__ = re.sub(r"(?m)^(\s*(?::param )?)agent(?=[^:\n]*:)", r"\1agent_", func.__doc__ or "")
+
+        return wrapper
 
 
 @dataclass
@@ -140,7 +200,7 @@ class StrandsAgentSpec:
     Declares reusable configuration for a Strands agent.
 
     A fresh native Agent is created from this specification
-    for each request.
+    for each request or realtime call.
     """
 
     name: str
@@ -161,7 +221,11 @@ class StrandsSession:
     def __init__(self) -> None:
         self._snapshots: dict[str, dict[str, Any]] = {}
 
-    def restore(self, agent_name: str, agent: Agent) -> None:
+    def restore(
+        self,
+        agent_name: str,
+        agent: Agent | BidiAgent,
+    ) -> None:
         """
         Restore the previously saved state for an agent.
 
@@ -177,7 +241,11 @@ class StrandsSession:
 
         agent.load_snapshot(snapshot)
 
-    def save(self, agent_name: str, agent: Agent) -> None:
+    def save(
+        self,
+        agent_name: str,
+        agent: Agent | BidiAgent,
+    ) -> None:
         """
         Capture and store the current native agent state.
 
@@ -1055,6 +1123,378 @@ class StrandsRunner(BaseRunner):
                 context.reset()
 
 
+class StrandsRealtimeRunner(BaseRealtimeRunner):
+    """
+    Runs realtime conversations using the native
+    Strands BidiAgent.
+
+    The native SDK manages model communication,
+    tool execution and provider reconnection.
+    """
+
+    _issued_models: ClassVar[WeakValueDictionary[int, BidiModel]] = WeakValueDictionary()
+
+    def __init__(self) -> None:
+        super().__init__(FRAMEWORK)
+
+        self._log = logging.getLogger("ak.strands.realtime")
+
+        self._native_agent: BidiAgent | None = None
+        self._listen_task: asyncio.Task | None = None
+
+        self._strands_session: StrandsSession | None = None
+        self._agent_name: str | None = None
+
+        self._response_id: str | None = None
+        self._assistant_output_in_flight = False
+        self._interrupted = False
+        self._failed = False
+
+    def _configure_audio(
+        self,
+        model: BidiModel,
+    ) -> None:
+        """Configure the native model's audio sample rates."""
+
+        if not isinstance(model, AudioCapable):
+            raise TypeError("Realtime Strands models must support audio")
+
+        config = model.get_audio_config()
+
+        for stream in (config["input"], config["output"]):
+
+            if stream["format"] != "pcm":
+                raise ValueError("Strands realtime requires PCM audio")
+
+            if stream["channels"] != 1:
+                raise ValueError("Strands realtime requires mono audio")
+
+            if not isinstance(stream["sample_rate"], int) or stream["sample_rate"] <= 0:
+                raise ValueError("Invalid Strands audio sample rate")
+
+        self.input_sample_rate = config["input"]["sample_rate"]
+        self.output_sample_rate = config["output"]["sample_rate"]
+
+    async def append_audio(
+        self,
+        base64_audio: str,
+    ) -> None:
+        """Send an audio chunk to the native BidiAgent."""
+
+        if self._native_agent is None:
+            raise RuntimeError("Strands realtime session is not connected")
+
+        audio_bytes = base64.b64decode(
+            base64_audio,
+            validate=True,
+        )
+
+        await self._native_agent.send(
+            AudioDelta(
+                format="pcm",
+                source={"bytes": audio_bytes},
+            )
+        )
+
+    async def send_text(self, text: str) -> None:
+        """Send text to the native BidiAgent."""
+
+        if self._native_agent is None:
+            raise RuntimeError("Strands realtime session is not connected")
+
+        await self._native_agent.send(text)
+
+    def _save_snapshot(self) -> None:
+        """Save the native conversation state, unless the call failed."""
+
+        if self._failed:
+            return
+
+        if self._strands_session is not None and self._native_agent is not None and self._agent_name is not None:
+            self._strands_session.save(
+                self._agent_name,
+                self._native_agent,
+            )
+
+    async def _listen(self) -> None:
+        """Receive native Strands events in order."""
+
+        if self._native_agent is None:
+            return
+
+        try:
+            async with aclosing(self._native_agent.receive()) as events:
+                async for event in events:
+                    await self._handle_event(event)
+
+        except asyncio.CancelledError:
+            raise
+
+        except Exception as exc:
+            self._failed = True
+            await self._report_listen_failed(f"Strands realtime session error: {exc}")
+            return
+
+        self._failed = True
+        await self._report_listen_ended("Strands realtime session ended")
+
+    async def _handle_event(self, event: Any) -> None:
+        """Translate native Strands events into AK realtime events."""
+
+        if self._callback is None:
+            raise RuntimeError("Strands realtime callback is not initialized")
+
+        kind = BaseRealtimeRunner.Event
+
+        if isinstance(event, (BidiConnectionStartEvent, BidiResponseStartEvent)):
+            # An open response here was cut off by a connection restart.
+            if self._response_id is not None:
+                await self._finish_response("interrupted")
+
+            if isinstance(event, BidiResponseStartEvent):
+                self._response_id = event.response_id
+
+        elif isinstance(event, BidiAudioDeltaEvent):
+            self._assistant_output_in_flight = True
+
+            await self._callback(
+                kind.AUDIO_DELTA,
+                {
+                    "delta": event.audio,
+                    "message_id": self._response_id or event.content_id,
+                },
+            )
+
+        elif isinstance(event, BidiTranscriptDeltaEvent):
+            if event.role == "assistant":
+                self._assistant_output_in_flight = True
+
+                await self._callback(
+                    kind.TRANSCRIPT_DELTA,
+                    {
+                        "delta": event.delta,
+                        "message_id": self._response_id or event.content_id,
+                    },
+                )
+
+        elif isinstance(event, BidiTextDeltaEvent):
+            self._assistant_output_in_flight = True
+
+            await self._callback(
+                kind.TRANSCRIPT_DELTA,
+                {
+                    "delta": event.delta,
+                    "message_id": self._response_id or event.content_id,
+                },
+            )
+
+        elif isinstance(event, BidiTranscriptStartEvent):
+            if event.role == "user" and not self._assistant_output_in_flight:
+                await self._callback(kind.SPEECH_STARTED, {})
+
+        elif isinstance(event, BidiTranscriptBlockEvent):
+            if event.role == "user" and event.transcript.strip():
+                await self._callback(
+                    kind.INPUT_TRANSCRIPT,
+                    {
+                        "text": event.transcript.strip(),
+                        "message_id": event.content_id,
+                    },
+                )
+
+                if self._response_id is None:
+                    self._save_snapshot()
+
+        elif isinstance(event, BidiBargeInEvent):
+            self._assistant_output_in_flight = False
+
+            if self._response_id is not None:
+                self._interrupted = True
+                await self._callback(kind.INTERRUPT, {})
+            else:
+                # No done follows here, and the edge needs one after an interrupt.
+                await self._callback(kind.SPEECH_STARTED, {})
+
+        elif isinstance(event, BidiResponseStopEvent):
+            if event.response_id == self._response_id:
+                await self._finish_response("interrupted" if self._interrupted else "completed")
+
+    async def _finish_response(self, status: str) -> None:
+        """Persist conversation state and report response completion."""
+
+        if self._callback is None:
+            raise RuntimeError("Strands realtime callback is not initialized")
+
+        self._save_snapshot()
+
+        self._response_id = None
+        self._assistant_output_in_flight = False
+        self._interrupted = False
+
+        await self._callback(
+            BaseRealtimeRunner.Event.DONE,
+            {"status": status},
+        )
+
+    @staticmethod
+    def _install_tool_gate(
+        native_agent: BidiAgent,
+        session: Session,
+    ) -> None:
+        """Enforce realtime tool permissions. The tool filter is published after connect()."""
+
+        def before_tool_call(event: BeforeToolCallEvent) -> None:
+            try:
+                if Runtime.access_gate() is not None and ToolGate.current(session) is None:
+                    event.cancel_tool = "Tool permissions are not available"
+                    return
+
+                name = event.tool_use["name"]
+                selected = event.selected_tool
+
+                reason = ToolGate.refusal(name, session)
+
+                if reason is None and selected is not None and selected.tool_name != name:
+                    reason = ToolGate.refusal(selected.tool_name, session)
+
+                if reason is not None:
+                    event.cancel_tool = reason
+
+            except Exception as error:
+                event.cancel_tool = f"{ToolGate.FAILED}: {type(error).__name__}"
+
+        native_agent.add_hook(
+            before_tool_call,
+            BeforeToolCallEvent,
+            order=HookOrder.SDK_LAST,
+        )
+
+    @classmethod
+    def _claim_model(cls, model: BidiModel) -> None:
+        """Prevent model reuse across realtime connections."""
+
+        if id(model) in cls._issued_models:
+            raise ValueError("Strands realtime model_factory must return a fresh model instance for each call")
+
+        cls._issued_models[id(model)] = model
+
+    @staticmethod
+    def _raise_on_stream_end(model: BidiModel) -> None:
+        """Raise when the provider closes the stream, because BidiAgent.receive() would wait forever."""
+
+        receive = model.receive
+
+        async def receive_or_raise() -> AsyncGenerator[Any, None]:
+            async for event in receive():
+                yield event
+
+            raise ConnectionError("The model provider closed the realtime connection")
+
+        model.receive = receive_or_raise  # type: ignore[method-assign]
+
+    async def connect(
+        self,
+        session: Session,
+        agent: BaseAgent,
+        callback: Callable,
+    ) -> None:
+        """Establish a native Strands realtime connection."""
+
+        if not isinstance(agent, StrandsAgent):
+            raise TypeError("Realtime Strands requires a StrandsAgent")
+
+        if self._native_agent is not None or self._closing:
+            raise RuntimeError("Strands realtime runner cannot be reused")
+
+        self._callback = callback
+        self._speaker = agent.name
+        self._roster = self.team(agent)
+        self._agent_name = agent.name
+
+        StrandsRunner()._ensure_no_pending_run(agent, session)
+
+        options = await agent.resolve_run_options(session, [])
+
+        unsupported = set(options) - {"invocation_state"}
+
+        if unsupported:
+            raise ValueError("Unsupported Strands realtime options: " + ", ".join(sorted(unsupported)))
+
+        invocation_state = options.get("invocation_state")
+
+        _validate_invocation_state(invocation_state)
+
+        invocation_state = deepcopy(invocation_state)
+
+        if invocation_state is not None:
+            invocation_state.pop("framework_context", None)
+
+        model = await asyncio.to_thread(agent.agent.model_factory)
+
+        if not isinstance(model, BidiModel):
+            raise TypeError("Strands realtime requires a BidiModel")
+
+        self._configure_audio(model)
+        self._claim_model(model)
+        self._raise_on_stream_end(model)
+
+        native_agent = agent.create_native_bidi_agent(model)
+
+        self._strands_session = StrandsRunner._session(session)
+
+        if self._strands_session is not None:
+            self._strands_session.restore(
+                agent.name,
+                native_agent,
+            )
+
+        self._install_tool_gate(native_agent, session)
+
+        self._native_agent = native_agent
+
+        try:
+            await native_agent.start(
+                invocation_state=invocation_state,
+            )
+
+        except (Exception, asyncio.CancelledError):
+            try:
+                await native_agent.stop()
+            except Exception:
+                self._log.exception("Failed to clean up Strands realtime startup")
+            finally:
+                self._native_agent = None
+                self._closing = True
+
+            raise
+
+        self._listen_task = asyncio.create_task(self._listen())
+
+    async def disconnect(self) -> None:
+        """Close the native Strands realtime connection."""
+
+        self._closing = True
+
+        task, self._listen_task = self._listen_task, None
+
+        await self._cancel_and_wait(task)
+
+        try:
+            if self._native_agent is not None:
+                try:
+                    await self._native_agent.stop()
+                finally:
+                    self._save_snapshot()
+
+        finally:
+            self._native_agent = None
+            self._strands_session = None
+            self._agent_name = None
+            self._response_id = None
+            self._assistant_output_in_flight = False
+            self._interrupted = False
+
+
 class StrandsAgent(BaseAgent):
     """
     Agent Kernel wrapper for Strands agents.
@@ -1080,6 +1520,7 @@ class StrandsAgent(BaseAgent):
         name: str,
         runner: StrandsRunner,
         spec: StrandsAgentSpec,
+        realtime_runner_cls: type[BaseRealtimeRunner] | None = None,
     ) -> None:
         """
         Initialize a Strands agent wrapper.
@@ -1087,8 +1528,9 @@ class StrandsAgent(BaseAgent):
         :param name: Name of the agent.
         :param runner: Runner associated with the agent.
         :param spec: Reusable Strands agent configuration.
+        :param realtime_runner_cls: Optional realtime runner class for this agent.
         """
-        super().__init__(name, runner)
+        super().__init__(name, runner, realtime_runner_cls)
 
         self._agent = replace(
             spec,
@@ -1115,6 +1557,9 @@ class StrandsAgent(BaseAgent):
         if not isinstance(model, Model):
             raise TypeError("model_factory must return a Strands Model")
 
+        if isinstance(model, BidiModel):
+            raise TypeError("BidiModel requires realtime execution mode (execution.mode: realtime); use a text Model here")
+
         return Agent(
             name=self.name,
             description=self.agent.description,
@@ -1125,6 +1570,24 @@ class StrandsAgent(BaseAgent):
             session_manager=None,
             background_tasks=False,
             load_tools_from_directory=False,
+        )
+
+    def create_native_bidi_agent(
+        self,
+        model: BidiModel,
+    ) -> BidiAgent:
+        """Create a fresh native Strands BidiAgent."""
+
+        if not isinstance(model, BidiModel):
+            raise TypeError("Realtime execution requires a Strands BidiModel")
+
+        return BidiAgent(
+            name=self.name,
+            description=self.agent.description,
+            model=model,
+            system_prompt=self.agent.system_prompt,
+            tools=list(self.agent.tools),
+            session_manager=None,
         )
 
     def get_description(self) -> str:
@@ -1195,19 +1658,25 @@ class StrandsModule(Module):
         self,
         agents: list[StrandsAgentSpec],
         runner: StrandsRunner | None = None,
+        realtime_runner_cls: type[BaseRealtimeRunner] | None = None,
     ) -> None:
         """
         Initialize a Strands module.
 
         :param agents: Reusable Strands agent specifications.
         :param runner: Optional custom runner.
+        :param realtime_runner_cls: Optional realtime runner class for ``execution.mode: realtime``; defaults to
+            the Strands realtime runner, or the configured tracer's traced one when tracing is enabled.
         """
         super().__init__()
 
+        needs_tracer = runner is None or realtime_runner_cls is None
+        tracer = Trace.get() if needs_tracer and AKConfig.get().trace.enabled else None
+
         if runner is not None:
             self.runner = runner
-        elif AKConfig.get().trace.enabled:
-            traced_runner = Trace.get().strands()
+        elif tracer is not None:
+            traced_runner = tracer.strands()
 
             if not isinstance(traced_runner, StrandsRunner):
                 raise TypeError("The configured tracer must return a StrandsRunner")
@@ -1215,6 +1684,13 @@ class StrandsModule(Module):
             self.runner = traced_runner
         else:
             self.runner = StrandsRunner()
+
+        if realtime_runner_cls is not None:
+            self.realtime_runner_cls = realtime_runner_cls
+        elif tracer is not None and (traced_realtime := tracer.strands_realtime()) is not None:
+            self.realtime_runner_cls = traced_realtime
+        else:
+            self.realtime_runner_cls = StrandsRealtimeRunner
 
         self.load(agents)
 
@@ -1240,6 +1716,7 @@ class StrandsModule(Module):
             agent.name,
             self.runner,
             agent,
+            realtime_runner_cls=self.realtime_runner_cls,
         )
 
     def load(

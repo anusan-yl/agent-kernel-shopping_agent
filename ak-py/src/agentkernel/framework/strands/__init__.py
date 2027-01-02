@@ -12,11 +12,13 @@ except importlib.metadata.PackageNotFoundError:
 from .strands import (
     StrandsAgentSpec,
     StrandsModule,
+    StrandsRealtimeRunner,
     StrandsToolBuilder,
 )
 
 __all__ = [
     "StrandsAgentSpec",
     "StrandsModule",
+    "StrandsRealtimeRunner",
     "StrandsToolBuilder",
 ]

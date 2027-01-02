@@ -3,12 +3,15 @@ from contextlib import aclosing
 from typing import Any
 
 import logfire
+from opentelemetry import trace
 
-from ...core import Session
+from ...core import Agent, Session
 from ...core.event import StreamEvent, TextDelta
 from ...core.model import AgentReply, AgentRequest, AgentRequestText, ResumeDecision
 from ...core.paused_run import PausedRun
-from ...framework.strands.strands import StrandsRunner
+from ...framework.strands.strands import StrandsRealtimeRunner, StrandsRunner
+from ..base import RealtimeCallSpan, TracedRealtimeRunner
+from ..otel import OTelRealtimeCallSpan
 
 
 class LogfireStrandsRunner(StrandsRunner):
@@ -82,3 +85,14 @@ class LogfireStrandsRunner(StrandsRunner):
             finally:
                 span.set_attribute("input", prompt)
                 span.set_attribute("output", "".join(parts))
+
+
+class LogfireStrandsRealtimeRunner(TracedRealtimeRunner, StrandsRealtimeRunner):
+    """
+    The Strands realtime runner with one Logfire span over each call, tagged with the session id as this provider's ``run()`` span is.
+    """
+
+    SPAN_NAME = "Agent Kernel Strands realtime"
+
+    def _start_call_span(self, session: Session, agent: Agent) -> RealtimeCallSpan:
+        return OTelRealtimeCallSpan(trace.get_tracer("agentkernel.trace.logfire"), self.SPAN_NAME, {"session_id": session.id})

@@ -288,6 +288,14 @@ class CloudWatch(BaseTrace):
             instrumentor.instrument()
         return CloudWatchADKRealtimeRunner
 
+    def strands_realtime(self) -> type[RealtimeRunner]:
+        """
+        Returns the CloudWatch Strands realtime runner class.
+        """
+        from .strands import CloudWatchStrandsRealtimeRunner
+
+        return CloudWatchStrandsRealtimeRunner
+
     def fetch_spans(self, query: TraceQuery) -> list[FetchedSpan]:
         """
         Fetches spans back from the aws/spans log group through CloudWatch Logs Insights (needs Transaction Search).

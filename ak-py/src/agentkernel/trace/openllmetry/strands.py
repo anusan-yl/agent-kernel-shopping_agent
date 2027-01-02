@@ -7,12 +7,13 @@ from opentelemetry import trace as trace_api
 from opentelemetry.semconv_ai import SpanAttributes
 from traceloop.sdk.config import is_content_tracing_enabled
 
-from ...core import Session
+from ...core import Agent, Session
 from ...core.event import StreamEvent, TextDelta
 from ...core.model import AgentReply, AgentRequest, AgentRequestText, ResumeDecision
 from ...core.paused_run import PausedRun
-from ...framework.strands.strands import StrandsRunner
-from .openllmetry import TraceloopContext
+from ...framework.strands.strands import StrandsRealtimeRunner, StrandsRunner
+from ..base import RealtimeCallSpan, TracedRealtimeRunner
+from .openllmetry import OpenLLMetryRealtimeCallSpan, TraceloopContext
 
 
 class OpenLLMetryStrandsRunner(StrandsRunner):
@@ -122,3 +123,14 @@ class OpenLLMetryStrandsRunner(StrandsRunner):
                     if is_content_tracing_enabled() or bool(context_api.get_value("override_enable_content_tracing")):
                         span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_INPUT, prompt)
                         span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_OUTPUT, "".join(parts))
+
+
+class OpenLLMetryStrandsRealtimeRunner(TracedRealtimeRunner, StrandsRealtimeRunner):
+    """
+    The Strands realtime runner with one OpenLLMetry span over each call, tagged with the session id as this provider's ``run()`` span is.
+    """
+
+    SPAN_NAME = "Agent Kernel Strands realtime"
+
+    def _start_call_span(self, session: Session, agent: Agent) -> RealtimeCallSpan:
+        return OpenLLMetryRealtimeCallSpan(self.SPAN_NAME, session.id)

@@ -2,14 +2,15 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from typing import Any
 
-from langfuse import Langfuse, propagate_attributes
+from langfuse import Langfuse, get_client, propagate_attributes
 
-from ...core import Session
+from ...core import Agent, Session
 from ...core.event import StreamEvent, TextDelta
 from ...core.model import AgentReply, AgentRequest, AgentRequestText, ResumeDecision
 from ...core.paused_run import PausedRun
-from ...framework.strands.strands import StrandsRunner
-from .langfuse import LangFuse
+from ...framework.strands.strands import StrandsRealtimeRunner, StrandsRunner
+from ..base import RealtimeCallSpan, TracedRealtimeRunner
+from .langfuse import LangFuse, LangFuseRealtimeCallSpan
 
 
 class LangFuseStrandsRunner(StrandsRunner):
@@ -118,3 +119,14 @@ class LangFuseStrandsRunner(StrandsRunner):
                         span.update(input=prompt, output="".join(parts))
         finally:
             LangFuse.flush_on_lambda(self._client)
+
+
+class LangFuseStrandsRealtimeRunner(TracedRealtimeRunner, StrandsRealtimeRunner):
+    """
+    The Strands realtime runner with one LangFuse span over each call, tagged with the session id as this provider's ``run()`` span is.
+    """
+
+    SPAN_NAME = "Agent Kernel Strands realtime"
+
+    def _start_call_span(self, session: Session, agent: Agent) -> RealtimeCallSpan:
+        return LangFuseRealtimeCallSpan(get_client(), self.SPAN_NAME, session.id)

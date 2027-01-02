@@ -1,8 +1,8 @@
 """
-An AK system tool that acts as the caller works inside a live call (#928), on both framework adapters.
+An AK system tool that acts as the caller works inside a live call (#928), on every realtime framework adapter.
 
 The real ``create_schedule`` tool, attached by the real attach path, is run by the real OpenAI Agents SDK realtime session
-(a scripted ``RealtimeModel``) and by ADK's real ``run_live()`` (a fake live model), through the real ``RealtimeConnection``
+(a scripted ``RealtimeModel``), by ADK's real ``run_live()`` (a fake live model) and by Strands' real ``BidiAgent`` (a scripted ``BidiModel``), through the real ``RealtimeConnection``
 and, for the last case, the real pool thread and ``dispatch``. What is asserted is whose identity the tool acted as: the
 principal of the input that came before it, the anonymous principal refused, and a changed principal followed.
 
@@ -31,6 +31,9 @@ from google.adk.models.base_llm import BaseLlm
 from google.adk.models.base_llm_connection import BaseLlmConnection
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
+from strands.bidi.types.content import BidiMessage
+from strands.bidi.types.events import BidiToolUseBlocksEvent
+from test_strands_realtime import ScriptedModel as ScriptedBidiModel
 
 from agentkernel.core import Session
 from agentkernel.core.config import _RealtimeConfig
@@ -40,6 +43,7 @@ from agentkernel.core.session.in_memory import InMemorySessionStore
 from agentkernel.core.tool import SystemToolFactory
 from agentkernel.framework.adk.adk import GoogleADKModule
 from agentkernel.framework.openai.openai import OpenAIModule
+from agentkernel.framework.strands.strands import StrandsAgentSpec, StrandsModule
 from agentkernel.pipeline.thread_runner import ThreadRunner
 from agentkernel.pipeline.transport.base import QueueTransportFactory
 from agentkernel.pipeline.transport.in_memory import InMemoryTransport
@@ -337,3 +341,56 @@ class TestADKRealtime:
             return
         task = manager.get_task(results[0]["task_id"], "human")
         assert task.principal["subject"] == "human" and task.session_id == "call-3"
+
+
+# --- Strands: the real BidiAgent over a scripted BidiModel --------------------------------------------
+
+
+class _CallsCreateScheduleBidi(ScriptedBidiModel):
+    """Answers each caller text with one ``create_schedule`` call for the agent ``voice``."""
+
+    def __init__(self):
+        super().__init__()
+        self.outputs: dict[str, dict] = {}
+        self._calls = 0
+
+    async def send(self, content):
+        assert isinstance(content, BidiMessage)
+        for block in content.content:
+            if hasattr(block, "tool_use_id"):
+                self.outputs[block.tool_use_id] = json.loads(block.content[0]["text"])
+            else:
+                self._calls += 1
+                arguments = {**json.loads(ARGS), "agent": "voice"}
+                self.feed(BidiToolUseBlocksEvent([{"toolUseId": f"c{self._calls}", "name": "create_schedule", "input": arguments}]))
+
+
+class TestStrandsRealtime:
+    @pytest.mark.asyncio
+    async def test_each_tool_call_acts_as_the_principal_of_the_input_before_it(self, manager):
+        """Through the real pool thread and ``dispatch``: a caller, then another, then an anonymous input."""
+        pool = RealtimeConnectionPool.initialize()
+        thread = threading.Thread(target=pool.start, daemon=True)
+        thread.start()
+        try:
+            with Runtime(InMemorySessionStore()) as runtime:
+                model = _CallsCreateScheduleBidi()
+                agent = StrandsModule([StrandsAgentSpec(name="voice", model_factory=lambda: model)]).get_agent("voice")
+                handler = SimpleNamespace(service=SimpleNamespace(agent=agent, runtime=runtime, session=Session("call-4")))
+                chat_service = SimpleNamespace(prepare_agent_handler=lambda session_id, agent_name, principal=None: handler)
+
+                for call_id, principal in (("c1", HUMAN), ("c2", GUEST), ("c3", None)):
+                    body = BaseRunRequest(prompt="", session_id="call-4", requests=[AgentRequestText(prompt="remind me")], principal=principal)
+                    await asyncio.to_thread(pool.dispatch, body, "req", None, {"integration": "livekit"}, chat_service)
+                    await _until(lambda: call_id in model.outputs)
+                outputs = model.outputs
+                tasks = [manager.get_task(outputs[call_id]["task_id"], subject) for call_id, subject in (("c1", "human"), ("c2", "guest"))]
+        finally:
+            ThreadRunner.shutdown_event.set()
+            thread.join(5)
+
+        assert [(task.principal["subject"], task.agent, task.session_id) for task in tasks] == [
+            ("human", "voice", "call-4"),
+            ("guest", "voice", "call-4"),
+        ]
+        assert outputs["c3"] == {"error": "scheduling requires an authenticated principal"}

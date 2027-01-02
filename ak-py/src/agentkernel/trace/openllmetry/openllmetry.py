@@ -218,6 +218,14 @@ class OpenLLMetry(BaseTrace):
 
         return OpenLLMetryADKRealtimeRunner
 
+    def strands_realtime(self) -> type[RealtimeRunner]:
+        """
+        Returns the OpenLLMetry Strands realtime runner class.
+        """
+        from .strands import OpenLLMetryStrandsRealtimeRunner
+
+        return OpenLLMetryStrandsRealtimeRunner
+
     def fetch_spans(self, query: TraceQuery) -> list[FetchedSpan]:
         """
         Fetches spans back from Traceloop through the warehouse REST API (same ``TRACELOOP_API_KEY``, resolved

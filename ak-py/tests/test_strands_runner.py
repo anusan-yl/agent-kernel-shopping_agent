@@ -199,7 +199,7 @@ class TestStrandsModule:
         )
 
         runner = StrandsRunner()
-        tracer = SimpleNamespace(strands=Mock(return_value=runner))
+        tracer = SimpleNamespace(strands=Mock(return_value=runner), strands_realtime=Mock(return_value=None))
         factory = Mock(return_value=tracer)
 
         monkeypatch.setattr(adapter.Trace, "get", factory)
@@ -207,6 +207,7 @@ class TestStrandsModule:
         module = StrandsModule([make_spec()])
 
         assert module.runner is runner
+        assert module.realtime_runner_cls is adapter.StrandsRealtimeRunner
 
         factory.assert_called_once_with()
         tracer.strands.assert_called_once_with()

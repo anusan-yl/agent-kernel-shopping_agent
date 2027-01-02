@@ -183,6 +183,14 @@ class LangFuse(BaseTrace):
             instrumentor.instrument()
         return LangFuseADKRealtimeRunner
 
+    def strands_realtime(self) -> type[RealtimeRunner]:
+        """
+        Returns the LangFuse Strands realtime runner class.
+        """
+        from .strands import LangFuseStrandsRealtimeRunner
+
+        return LangFuseStrandsRealtimeRunner
+
     def fetch_spans(self, query: TraceQuery) -> list[FetchedSpan]:
         """
         Fetches observations back from Langfuse with the same client used for sending.

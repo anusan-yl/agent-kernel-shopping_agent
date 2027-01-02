@@ -189,6 +189,12 @@ class BaseTrace(ABC):
         """
         return None
 
+    def strands_realtime(self) -> type[RealtimeRunner] | None:
+        """
+        The traced realtime runner class for Strands agents. See :meth:`openai_realtime`.
+        """
+        return None
+
     def fetch_spans(self, query: TraceQuery) -> list[FetchedSpan]:
         """
         Fetch spans back from the tracing provider's cloud, oldest first.

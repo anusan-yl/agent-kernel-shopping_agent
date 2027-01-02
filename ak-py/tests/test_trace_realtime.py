@@ -360,15 +360,15 @@ class TestCloudWatchCallSpan:
         ("agentkernel.trace.cloudwatch.cloudwatch", "CloudWatch", "CloudWatch", "opentelemetry.exporter.otlp.proto.http.trace_exporter"),
     ],
 )
-def test_each_builtin_provider_returns_its_two_traced_realtime_runner_classes(module, provider, prefix, sdk):
+def test_each_builtin_provider_returns_its_traced_realtime_runner_classes(module, provider, prefix, sdk):
     import importlib
 
     pytest.importorskip(sdk)
     tracer = getattr(importlib.import_module(module), provider)()
-    openai, adk = tracer.openai_realtime(), tracer.adk_realtime()
+    classes = [tracer.openai_realtime(), tracer.adk_realtime(), tracer.strands_realtime()]
 
-    assert (openai.__name__, adk.__name__) == (f"{prefix}OpenAIRealtimeRunner", f"{prefix}ADKRealtimeRunner")
-    for cls in (openai, adk):
+    assert [cls.__name__ for cls in classes] == [f"{prefix}{name}RealtimeRunner" for name in ("OpenAI", "ADK", "Strands")]
+    for cls in classes:
         assert issubclass(cls, TracedRealtimeRunner) and not cls.__abstractmethods__
         assert cls.SPAN_NAME.startswith("Agent Kernel ") and cls.SPAN_NAME.endswith(" realtime")
 
@@ -381,6 +381,10 @@ class _OpenAIRealtime(RealtimeRunner):
 
 
 class _ADKRealtime(RealtimeRunner):
+    pass
+
+
+class _StrandsRealtime(RealtimeRunner):
     pass
 
 
@@ -407,12 +411,16 @@ class _StubTracer(BaseTrace):
     def adk_realtime(self):
         return _ADKRealtime
 
+    def strands_realtime(self):
+        return _StrandsRealtime
+
 
 class _PlainTracer(_StubTracer):
     """A tracer that predates the realtime methods: it inherits the ``None`` defaults."""
 
     openai_realtime = BaseTrace.openai_realtime
     adk_realtime = BaseTrace.adk_realtime
+    strands_realtime = BaseTrace.strands_realtime
 
 
 def _configure(monkeypatch, *, tracing: bool, mode: ExecutionMode | None, tracer: type[BaseTrace] = _StubTracer):
@@ -435,13 +443,20 @@ def _configure(monkeypatch, *, tracing: bool, mode: ExecutionMode | None, tracer
     return built
 
 
-@pytest.fixture(params=["openai", "adk"])
-def module_cls(request):
+@pytest.fixture(params=["openai", "adk", "strands"])
+def module_cls(request, monkeypatch):
     from agentkernel.framework.adk.adk import GoogleADKModule, GoogleADKRealtimeRunner, GoogleADKRunner
     from agentkernel.framework.openai.openai import OpenAIModule, OpenAIRealtimeRunner, OpenAIRunner
 
     if request.param == "openai":
         return OpenAIModule, OpenAIRunner, OpenAIRealtimeRunner, _OpenAIRealtime, "traced-openai-runner"
+    if request.param == "strands":
+        from agentkernel.framework.strands.strands import StrandsModule, StrandsRealtimeRunner, StrandsRunner
+
+        # StrandsModule only takes a StrandsRunner from a tracer, so the stub returns one and the test compares it to itself.
+        traced = StrandsRunner()
+        monkeypatch.setattr(_StubTracer, "strands", lambda self: traced)
+        return StrandsModule, StrandsRunner, StrandsRealtimeRunner, _StrandsRealtime, traced
     return GoogleADKModule, GoogleADKRunner, GoogleADKRealtimeRunner, _ADKRealtime, "traced-adk-runner"
 
 
@@ -518,6 +533,7 @@ class TestModuleSelection:
         assert Trace(None).openai_realtime() is None and Trace(None).adk_realtime() is None
         assert Trace(_StubTracer()).openai_realtime() is _OpenAIRealtime
         assert Trace(_StubTracer()).adk_realtime() is _ADKRealtime
+        assert Trace(None).strands_realtime() is None and Trace(_StubTracer()).strands_realtime() is _StrandsRealtime
 
 
 class TestLogfireCallSpan:

@@ -2,12 +2,13 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from typing import Any
 
-from ...core import Session
+from ...core import Agent, Session
 from ...core.event import StreamEvent, TextDelta
 from ...core.model import AgentReply, AgentRequest, AgentRequestText, ResumeDecision
 from ...core.paused_run import PausedRun
-from ...framework.strands.strands import StrandsRunner
-from .cloudwatch import INPUT_VALUE, OUTPUT_VALUE, CloudWatch
+from ...framework.strands.strands import StrandsRealtimeRunner, StrandsRunner
+from ..base import RealtimeCallSpan, TracedRealtimeRunner
+from .cloudwatch import INPUT_VALUE, OUTPUT_VALUE, CloudWatch, CloudWatchRealtimeCallSpan
 
 
 class CloudWatchStrandsRunner(StrandsRunner):
@@ -88,3 +89,14 @@ class CloudWatchStrandsRunner(StrandsRunner):
             finally:
                 span.set_attribute(INPUT_VALUE, prompt)
                 span.set_attribute(OUTPUT_VALUE, "".join(parts))
+
+
+class CloudWatchStrandsRealtimeRunner(TracedRealtimeRunner, StrandsRealtimeRunner):
+    """
+    The Strands realtime runner with one CloudWatch span over each call, tagged with the session id as this provider's ``run()`` span is.
+    """
+
+    SPAN_NAME = "Agent Kernel Strands realtime"
+
+    def _start_call_span(self, session: Session, agent: Agent) -> RealtimeCallSpan:
+        return CloudWatchRealtimeCallSpan(self.SPAN_NAME, session.id)

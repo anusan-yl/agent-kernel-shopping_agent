@@ -119,3 +119,39 @@ class TestStrandsToolExecution:
 
         assert result["status"] == "success"
         assert result["content"][0]["text"] == "Found: John"
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    def test_a_string_agent_parameter_is_filled_by_the_model(self, is_async) -> None:
+        def schedule(prompt: str, agent: str | None = None) -> str:
+            """Schedule a prompt.
+
+            Args:
+                prompt: What to run.
+                agent: Name of the agent to run.
+            """
+            return f"{prompt} on {agent}"
+
+        async def schedule_async(prompt: str, agent: str | None = None) -> str:
+            """Schedule a prompt.
+
+            :param prompt: What to run.
+            :param agent: Name of the agent to run.
+            """
+            return f"{prompt} on {agent}"
+
+        [tool] = StrandsToolBuilder.bind([schedule_async if is_async else schedule], name="schedule")
+        schema = tool.tool_spec["inputSchema"]["json"]
+        assert set(schema["properties"]) == {"prompt", "agent"} and schema["required"] == ["prompt"]
+        assert schema["properties"]["agent"]["description"] == "Name of the agent to run."
+
+        agent = Agent(model=NoInferenceModel(), tools=[tool], callback_handler=None, background_tasks=False)
+        assert agent.tool.schedule(prompt="x", agent="billing")["content"][0]["text"] == "x on billing"
+        assert agent.tool.schedule(prompt="x")["content"][0]["text"] == "x on None"
+
+    def test_a_native_agent_parameter_still_gets_the_strands_agent(self) -> None:
+        def whoami(agent: Agent) -> str:
+            """Return the agent name."""
+            return agent.name
+
+        agent = Agent(name="native", model=NoInferenceModel(), tools=StrandsToolBuilder.bind([whoami]), callback_handler=None, background_tasks=False)
+        assert agent.tool.whoami()["content"][0]["text"] == "native"
