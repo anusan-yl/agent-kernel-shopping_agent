@@ -88,6 +88,8 @@ export const INTEGRATION_ROWS: IntegrationRow[] = [
       // Drop /next after the Claude Agent SDK adapter is released.
       { name: "Claude Agent SDK", role: "Framework", href: "/docs/next/frameworks/claude-agent-sdk", icon: <SiClaude /> },
       { name: "Microsoft Agent Framework", role: "Framework", href: "/docs/next/frameworks/microsoft-agents", icon: <FaMicrosoft /> },
+      // Drop /next after the Strands Agents SDK adapter is released.
+      { name: "Strands Agents SDK", role: "Framework", href: "/docs/next/frameworks/strands", icon: <FaAws /> },
       { name: "Claude Code", role: "Agent skills", href: SKILLS, icon: <SiClaude /> },
       { name: "Cursor", role: "Agent skills", href: SKILLS, icon: <SiCursor /> },
       { name: "Codex", role: "Agent skills", href: SKILLS, logo: "/img/integrations/openai.svg", mono: true },

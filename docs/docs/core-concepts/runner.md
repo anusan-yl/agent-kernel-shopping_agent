@@ -76,6 +76,7 @@ class Runner(ABC):
 | `MAFRunner` | Microsoft Agent Framework | ✅ (`agent.run(..., stream=True)`) |
 | `CrewAIRunner` | CrewAI | ✅ (`kickoff_async` with `stream=True`) |
 | `SmolagentsRunner` | Smolagents | ✅ (`run(..., stream=True)`) |
+| `StrandsRunner` | Strands Agents SDK | ✅ (`stream_async`, text events only) |
 
 Each runner follows the same shape internally:
 
@@ -245,6 +246,7 @@ context is set, a runner:
 | LangGraph | **Declared channels only** | spread into the graph input alongside `messages` (written last, so a caller key cannot replace it) | only keys the graph's state schema declares as channels (prebuilt agents drop unknown keys) |
 | CrewAI | **Unsupported** | not injected | none: a set context is **ignored**, with one warning logged per runner |
 | Claude Agent SDK | **Full round-trip, adapter tools only** | `ToolContext.get().framework_context`: the SDK has no native context slot of its own, so the adapter fills this `ToolContext` field; tools mutate the returned dict in place ([details](../frameworks/claude-agent-sdk.md#per-run-contextstate)) | the same dict, in full, but only for tools bound through `ClaudeToolBuilder`, never Claude's built-in tools or an external MCP server |
+| Strands Agents SDK | **Full round-trip** | `invocation_state["framework_context"]` for native tools and `ToolContext.get().framework_context` for bound ones: tools mutate the same dict in place ([details](../frameworks/strands.md#per-run-contextstate)) | the same dict, including tool-added keys |
 
 Because of this divergence, tool authors who want a context write to be portable across every
 framework should **pre-seed every key they intend to write** before the run.
@@ -277,7 +279,7 @@ context, the input). The same keys are also rejected at declaration: each adapte
 keys are not validated and reach the SDK. OpenAI, ADK, Pydantic AI, Microsoft Agent Framework and smolagents raise `TypeError` for
 an unknown keyword on the first run; LangGraph and CrewAI drop one silently (`ainvoke` ignores unknown
 keywords, and `Crew` is a Pydantic model that ignores extra fields), so check the spelling there. The Claude Agent SDK adapter rejects a key that is not a `ClaudeAgentOptions`
-field at declaration. The
+field at declaration, and the Strands adapter rejects any option it does not support. The
 one guarded case is LangGraph: a `RunnableConfig` key declared at the top level (`recursion_limit`,
 `callbacks`, ...) is rejected with a message pointing to `config={...}`.
 
@@ -301,6 +303,7 @@ Two adapters share an object with the caller rather than a key, and merge deeper
 | CrewAI | the per-run `Crew(...)` constructor (`verbose=False` is an overridable default; `max_rpm` is a forwarded rate limit) | `agents`, `tasks`, `memory` | `max_iter` on the native `Agent` (needs nothing from OAK) | `step_callback` / `task_callback` |
 | Smolagents | `agent.run` | `task`, `reset`, `additional_args`, `stream`, `return_full_result` | `max_steps` | `step_callbacks` on the agent constructor (needs nothing from OAK) |
 | Claude Agent SDK | the run's `ClaudeAgentOptions` (any field; others are rejected) | `resume`, `session_id`, `continue_conversation`, `fork_session`, `resume_session_at`, `resume_drops_turn`, `session_store`, `session_store_flush`, `enable_file_checkpointing`, `include_partial_messages`, and the `ak` entry of `mcp_servers` | `max_turns` (and `max_budget_usd`) | native `hooks` |
+| Strands Agents SDK | `agent.invoke_async` / `stream_async`: only `invocation_state`, `idempotency_token`, `invocation_context`, `structured_output_model` and `structured_output_prompt` (others are rejected) | `prompt`, `callback_handler`, and the `framework_context` entry of `invocation_state` ([details](../frameworks/strands.md#native-run-options)) | not available as a run option | not available as a run option |
 
 **Computed per run.** `Module.run_options(agent, [factory], **options)` also takes one optional positional
 argument after the agent, a `RunOptionsFactory`: `(agent, session, requests) -> mapping`, sync or async. The runner
@@ -378,7 +381,7 @@ except Exception as e:
 
 - Runners execute framework-specific agent logic and expose both `run()` and `stream()`
 - Each framework has its own Runner implementation
-- All built-in adapters (OpenAI Agents SDK, CrewAI, LangGraph, Google ADK, Smolagents, Pydantic AI, Microsoft Agent Framework, Claude Agent SDK) support native token streaming as OAK `StreamEvent`s
+- All built-in adapters (OpenAI Agents SDK, CrewAI, LangGraph, Google ADK, Smolagents, Pydantic AI, Microsoft Agent Framework, Claude Agent SDK, Strands Agents SDK) support native token streaming as OAK `StreamEvent`s
 - Runners convert typed requests/replies and manage framework session state
 - Runners inject the reserved `framework_context` into the native call and write the produced state back on success (fidelity varies per framework)
 - Always use async/await, and prefer `Runtime.run()`/`AgentService` over calling runners directly

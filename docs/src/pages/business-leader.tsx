@@ -77,7 +77,7 @@ const QUESTIONS = [
   {
     question: 'Are we locked in?',
     answer:
-      'No. Agents written with any of eight agent frameworks run side by side, and the same agent deploys to AWS, Azure, Google Cloud or your own Kubernetes cluster. Each choice is a setting, not a rewrite.',
+      'No. Agents written with any of nine agent frameworks run side by side, and the same agent deploys to AWS, Azure, Google Cloud or your own Kubernetes cluster. Each choice is a setting, not a rewrite.',
   },
   {
     question: 'Where does it run?',

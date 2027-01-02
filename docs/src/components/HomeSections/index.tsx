@@ -79,7 +79,7 @@ const STAGES: Stage[] = [
     name: 'Build',
     summary: 'Write agents in the framework you already know. OAK wraps them with one API, so the agent logic stays yours.',
     points: [
-      'Adapters for eight agent frameworks, side by side in one runtime',
+      'Adapters for nine agent frameworks, side by side in one runtime',
       'Tools written once as plain Python and bound to any framework',
       'Structured output, multimodal input and multi-agent handoffs',
     ],

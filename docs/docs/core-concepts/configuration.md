@@ -781,8 +781,8 @@ export AK_AUTHORIZATION__AUTHZEN__TOKEN_KEY=PDP_TOKEN  # authzen only: secret ke
   nobody, a caller without a credential included, unless a grant names `*`.
 - **Tool policy.** `tiers`, `allow` and `deny` decide which tools each level is offered. The decision is published
   for every run and narrows the tools and skills the catalog and A2A cards list. A call to a denied tool is
-  not run on any supported framework (the OpenAI Agents SDK, Pydantic AI, Microsoft Agent Framework, the Claude Agent SDK, Google ADK, CrewAI, LangGraph and smolagents) or realtime call, and is answered with the reason,
-  except on an OpenAI Agents SDK realtime call, which answers `Tool <name> not found`. On the OpenAI Agents SDK, Pydantic AI, the Claude Agent SDK and Microsoft Agent Framework the tool is also hidden from the model. Tools the provider runs are logged, not gated
+  not run on any supported framework (the OpenAI Agents SDK, Pydantic AI, Microsoft Agent Framework, the Claude Agent SDK, Google ADK, CrewAI, LangGraph, smolagents and the Strands Agents SDK) or realtime call, and is answered with the reason,
+  except on an OpenAI Agents SDK realtime call, which answers `Tool <name> not found`. On the OpenAI Agents SDK, Pydantic AI, the Claude Agent SDK, Microsoft Agent Framework and the Strands Agents SDK (outside realtime calls) the tool is also hidden from the model. Tools the provider runs are logged, not gated
   ([where a denied tool is stopped](../advanced/identity-and-access.md#where-a-denied-tool-is-stopped)).
 - **Policy engines.** `static` keeps the grants in the block. `casbin` reads them from a Casbin policy file,
   `openfga` asks an OpenFGA store, and `authzen` asks any policy decision point that speaks the OpenID

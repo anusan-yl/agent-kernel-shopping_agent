@@ -813,8 +813,9 @@ agent is built with:
 | CrewAI | Is still shown to the model; the call is blocked and the model reads the reason. |
 | LangGraph | Is still shown to the model; the call is answered with the reason and the tool is not run. Only tools bound with `LangGraphToolBuilder` can be gated: a bound tool is checked however it is called, while a node that calls an unbound tool or a plain function itself is outside the gate and the startup check. |
 | smolagents | Is still shown to the model; the call is answered with the reason and the tool is not run. |
+| Strands Agents SDK | Is not offered to the model, and a call that reaches it is answered with the reason. On a realtime call it is still shown to the model, and the call is answered with the reason. |
 
-On a realtime call the OpenAI and Google ADK gates act as on a turn, with two differences. OpenAI's
+On a realtime call the OpenAI, Google ADK and Strands gates check each tool call as on a turn, with two differences. OpenAI's
 realtime session answers a denied tool `Tool <name> not found` rather than with the reason. And a call
 can have several participants (a LiveKit room), all speaking into one conversation, so the policy is
 the room's: a tool is offered only when every participant who has spoken may use it, at the lowest
